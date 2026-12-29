@@ -131,6 +131,46 @@ def test_xunlei_submit_is_idempotent_and_polls_task_phase():
     assert done["files"] == ["/var/apps/xunlei/shares/downloads/沙丘2.mkv"]
 
 
+def test_xunlei_submit_uses_configured_download_path_without_a_folder_id():
+    captured = {}
+    expected_path = "/vol2/1000/【电影】/"
+    info = _device_info()
+    info["downloads"] = [["", "/var/apps/xunlei/shares/downloads/"], ["", expected_path]]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return _page()
+        if request.url.path == "/device/info":
+            return httpx.Response(200, json=info)
+        if request.url.path == "/drive/v1/about":
+            return httpx.Response(
+                200,
+                json={"quotas": {"CREATE_USER_DOWNLOAD_TASK_LIMIT_INTERNAL": {"limit": -1}}},
+            )
+        if request.url.path == "/drive/v1/tasks" and request.method == "GET":
+            return httpx.Response(200, json={"tasks": [], "next_page_token": ""})
+        if request.url.path == "/drive/v1/task" and request.method == "POST":
+            captured.update(json.loads(request.content))
+            return httpx.Response(200, json={"task": {"id": "task-1"}})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    adapter = XunleiDirect(
+        {"url": "http://nas.local:23754", "download_path": "/vol2/1000/【电影】"},
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert adapter.user_info()["download_path"] == expected_path
+    adapter.submit(MAGNET, "/沙丘2 2024 [a1a1a1a1]")
+    assert captured["params"]["parent_folder_path"] == expected_path
+    assert "parent_folder_id" not in captured["params"]
+
+    bad = XunleiDirect(
+        {"url": "http://nas.local:23754", "download_path": "/not/exist/"},
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(ValueError, match="未配置该下载目录"):
+        bad.prepare("/")
+
+
 def test_xunlei_refreshes_page_token_after_401_and_reports_missing_token():
     pages = {"count": 0}
     tokens = ["old-token-for-tests-1234567890", "new-token-for-tests-1234567890"]
@@ -197,14 +237,19 @@ def test_xunlei_http_error_is_safe_and_does_not_echo_token():
 def test_api_connection_xunlei_validates_tests_and_unbinds(tmp_path, monkeypatch):
     class FakeAdapter:
         def __init__(self, config):
+            self.config = dict(config)
             self.base_url = str(config["url"]).rstrip("/")
 
         def user_info(self):
+            requested = str(self.config.get("download_path") or "").strip()
+            if requested and requested.rstrip("/") != "/vol2/1000/【电影】":
+                raise ValueError("迅雷客户端未配置该下载目录")
             return {
                 "ok": True,
                 "account": "测试迅雷用户",
                 "device": "飞牛社区版",
-                "downloads": [],
+                "downloads": ["/var/apps/xunlei/shares/downloads/", "/vol2/1000/【电影】/"],
+                "download_path": "/vol2/1000/【电影】/" if requested else "",
                 "quota_unlimited": True,
                 "quota_limit": -1,
                 "quota_usage": 0,
@@ -226,10 +271,23 @@ def test_api_connection_xunlei_validates_tests_and_unbinds(tmp_path, monkeypatch
     assert conn["config"] == {"url": "http://127.0.0.1:23754", "account": "测试迅雷用户", "root": "/"}
     assert "token" not in conn["config"]
 
+    with_path = client.post(
+        "/api/connections",
+        json={
+            "id": conn["id"],
+            "name": "飞牛迅雷",
+            "kind": "xunlei",
+            "config": {"url": "http://127.0.0.1:23754", "download_path": "/vol2/1000/【电影】"},
+        },
+    )
+    assert with_path.status_code == 200
+    assert with_path.json()["config"]["download_path"] == "/vol2/1000/【电影】/"
+
     tested = client.post(f"/api/connections/{conn['id']}/test")
     assert tested.status_code == 200
     assert "已连上迅雷" in tested.json()["message"]
     assert "不限" in tested.json()["message"]
+    assert "下载到 /vol2/1000/【电影】/" in tested.json()["message"]
 
     state = client.get("/api/cue/state").json()
     assert state["mode"] == "xunlei"
@@ -339,6 +397,7 @@ def test_frontend_uses_xunlei_download_instead_of_local_downloader():
     js = (Path(__file__).resolve().parents[1] / "cinebridge" / "static" / "app.js").read_text(encoding="utf-8")
     assert 'data-action="xunlei-download"' in js
     assert 'data-action="save-drive"' in js
+    assert 'id="settings-xunlei-path-input"' in js
     assert "下载器打开" not in js
     assert "open-magnet" not in js
     assert "/api/115/" not in js

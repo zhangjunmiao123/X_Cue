@@ -19,7 +19,7 @@
 ## 重要边界（请先读）
 
 1. **X_Cue 不直接登录迅雷云盘账号，也不伪造令牌。** 它使用的是 NAS 上官方迅雷客户端自己提供给前端的临时 `pan-auth` 令牌；令牌只在内存中读取，不写入磁盘或日志。
-2. **下载发生在 NAS 迅雷设备上，不是“迅雷云盘离线保存”。** 任务会进入官方迅雷客户端的本机/设备下载队列，下载目录由官方迅雷客户端设置。本机 API 中已经存在的“offline / 已存到云盘”任务属于迅雷客户端的其他任务类型，X_Cue 0.1.0 不创建、不管理这类云盘任务。
+2. **下载发生在 NAS 迅雷设备上，不是“迅雷云盘离线保存”。** 任务会进入官方迅雷客户端的本机/设备下载队列。X_Cue 可以选择官方迅雷客户端已有的某个下载目录，留空则使用迅雷默认目录。本机 API 中已经存在的“offline / 已存到云盘”任务属于迅雷客户端的其他任务类型，X_Cue 0.1.0 不创建、不管理这类云盘任务。
 3. **这些本机接口不是公开文档 API。** 迅雷客户端或飞牛系统升级后，接口、字段或端口可能变化；如失效，需要在官方迅雷里先完成登录/验证，并更新 X_Cue 的适配器。
 4. **迅雷限制仍然生效，包括免费账号的每日任务配额、会员权限和客户端登录状态。** 本工具不绕过这些限制。
 
@@ -65,9 +65,12 @@ X_CUE_DOCKERFILE=Dockerfile.local-base docker compose -f docker-compose.fnos.yml
 
 1. 打开右上角 **设置 → 影片去向 → 迅雷自动下载**；
 2. 在“官方迅雷客户端地址”填 `http://127.0.0.1:23754`（fnOS 默认地址）；
-3. 点 **连接迅雷**。X_Cue 会读取官方迅雷页面中的临时令牌，校验 `/device/info` 和配额后保存；
-4. 连接成功后，搜索结果每条的次要操作是 **迅雷下载**；自动模式下主按钮是 **存迅雷**；
-5. 下载目录在官方迅雷客户端里查看/修改，并在「飞牛影视」等媒体服务器中把该目录加入媒体库。
+3. 可选：在“默认下载目录”填官方迅雷客户端已有的目录，例如 `/vol2/1000/【电影】/`；留空则使用迅雷默认目录；
+4. 点 **连接迅雷**。X_Cue 会读取官方迅雷页面中的临时令牌，校验 `/device/info`、配额及所填下载目录后保存；
+5. 连接成功后，搜索结果每条的次要操作是 **迅雷下载**；自动模式下主按钮是 **存迅雷**；
+6. 在「飞牛影视」等媒体服务器中把该下载目录加入媒体库。
+
+> X_Cue 的“默认下载目录”只影响 X_Cue 提交的迅雷任务：提交时会把它写入任务参数 `parent_folder_path`，不会修改官方迅雷客户端里的全局默认设置。填写的目录必须已经出现在迅雷客户端的下载目录列表中，否则保存会失败并提示。
 
 > 如果 X_Cue 不在迅雷所在的 NAS 上（例如跑在另一台电脑或普通 bridge 网络容器里），请在设置里填写能访问到官方迅雷本机 API 的地址；默认 `127.0.0.1` 只对同机/host 网络有效。
 
@@ -133,6 +136,7 @@ python -m cinebridge serve --host 0.0.0.0 --port 8767
 | 读取登录态/设备 | `GET /` 页面中的 `uiauth` → `pan-auth`；`GET /device/info` |
 | 账号与配额 | 从设备信息读取账号/设备；`GET /drive/v1/about?with_quotas=...` |
 | 提交任务 | `POST /drive/v1/task`，类型为 `user#download-url`，磁力放在 `params.url` |
+| 默认下载目录 | 连接配置可选 `download_path`；提交时写入 `params.parent_folder_path`，路径必须存在于 `/device/info` 的 downloads 列表 |
 | 查询进度 | `GET /drive/v1/tasks`，按 `info_hash` 匹配 `user#download-url` / `user#download` |
 | 去重保护 | 提交前先查询同一 `info_hash`，重试不会重复创建任务 |
 | 删除单任务 | `DELETE /drive/v1/tasks?task_ids=<id>`（适配器提供；界面暂未暴露远端删除） |
@@ -144,7 +148,7 @@ X_Cue 不把迅雷令牌写入 `connections` 配置或 SQLite；每次请求时�
 
 ```bash
 # 添加迅雷连接（不会询问令牌；服务端会访问官方迅雷进行校验）
-cinebridge connections add --kind xunlei --name "飞牛迅雷" --endpoint "http://127.0.0.1:23754"
+cinebridge connections add --kind xunlei --name "飞牛迅雷" --endpoint "http://127.0.0.1:23754" --download-path "/vol2/1000/【电影】/"
 
 # 测试已保存的连接
 cinebridge connections test <connection-id>
@@ -160,10 +164,11 @@ cinebridge download <resource-id> --to <connection-id>
 PYTHONUTF8=1 .venv/bin/python -m pytest -q
 ```
 
-本次开发环境（Windows / Python 3.12 / Node 20+ 在 PATH 中）的结果为：**116 passed, 1 skipped**。测试覆盖：
+本次开发环境（Windows / Python 3.12 / Node 20+ 在 PATH 中）的结果为：**117 passed, 1 skipped**。测试覆盖：
 
 - `tests/test_xunlei.py`：页面令牌读取、配额解析、请求头 `pan-auth`、提交体、去重、状态映射、401 后刷新、错误脱敏、API 连接保存/测试/解绑、引擎完成判定、前端使用“迅雷下载”而不再使用本机 `magnet:` 下载器；
 - `tests/test_xunlei.py` 还覆盖豆瓣「想看」的新增条目在迅雷自动模式下是否被加入启用中的迅雷连接。
+- `tests/test_xunlei.py` 还覆盖默认下载目录的校验、`parent_folder_path` 提交参数，以及前端下载目录输入框。
 - 原有 API、引擎、豆瓣、海报、CD2、CLI、安全和发布检查测试。
 
 测试需要 Node 在 PATH 中（仅一个前端 URL 校验用例会在 Node 中执行前端片段），以及 `tzdata`（Windows Python 下 `zoneinfo` 需要）。

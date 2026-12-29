@@ -631,15 +631,17 @@ class Store:
                 old = self._decode_connection(old_row, private=True) if old_row else None
                 if old and not old.get("broken") and old["kind"] == kind:
                     if kind == "xunlei":
-                        for field in ("account",):
-                            if not config.get(field):
-                                config[field] = old["config"].get(field, "")
+                        if not config.get("account"):
+                            config["account"] = old["config"].get("account", "")
+                        # Preserve only when omitted; an explicit empty value clears the path.
+                        if "download_path" not in config:
+                            config["download_path"] = old["config"].get("download_path", "")
                     else:
                         for field in ("token",) if kind == "gateway" else ("token", "username", "password"):
                             if not config.get(field):
                                 config[field] = old["config"].get(field, "")
             if kind == "xunlei":
-                # Xunlei downloads into the directory chosen in the official NAS client.
+                # Xunlei owns the directory list; X_Cue may optionally select one entry by path.
                 # `root` stays absolute only to satisfy Cue's local task model.
                 config["root"] = "/"
             else:

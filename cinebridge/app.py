@@ -873,15 +873,20 @@ def create_app(
         payload = body.model_dump(exclude_none=True)
         cfg = dict(payload.get("config", {}))
         if body.kind == "xunlei":
-            if set(cfg) - {"url", "account", "root"}:
+            if set(cfg) - {"url", "account", "root", "download_path"}:
                 raise ValueError("不支持的迅雷配置字段")
             if not str(cfg.get("url", "")).strip():
                 raise ValueError("请填写官方迅雷客户端的本地地址")
-            adapter = XunleiDirect({"url": cfg["url"]})
+            adapter_cfg = {"url": cfg["url"]}
+            if "download_path" in cfg:
+                adapter_cfg["download_path"] = cfg["download_path"]
+            adapter = XunleiDirect(adapter_cfg)
             try:
                 info = adapter.user_info()
                 cfg["url"] = adapter.base_url
                 cfg["account"] = info["account"]
+                if "download_path" in cfg:
+                    cfg["download_path"] = info.get("download_path") or ""
             finally:
                 adapter.close()
             cfg["root"] = "/"
@@ -919,9 +924,10 @@ def create_app(
                     if info.get("quota_unlimited")
                     else f"剩余 {max(0, int(info.get('quota_limit', 0)) - int(info.get('quota_usage', 0)))}"
                 )
+                directory = f"，下载到 {info['download_path']}" if info.get("download_path") else ""
                 return {
                     "ok": True,
-                    "message": f"已连上迅雷（{info['account']} · {info['device']}），今日任务配额：{quota}",
+                    "message": f"已连上迅雷（{info['account']} · {info['device']}），今日任务配额：{quota}{directory}",
                 }
             if c["kind"] == "cd2":
                 adapter = CD2(c["config"])

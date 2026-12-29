@@ -60,6 +60,7 @@ def parser():
     add.add_argument("--name", required=True)
     add.add_argument("--endpoint", required=True)
     add.add_argument("--root", default="/")
+    add.add_argument("--download-path", default="", help="迅雷默认下载目录（需已在官方迅雷客户端中存在）")
     add.add_argument("--token-file", type=Path, help="从文件读取第三方令牌，避免进入 shell 历史")
     add.add_argument("--no-token", action="store_true")
     add.add_argument("--json", action="store_true")
@@ -226,12 +227,15 @@ def main():
                         },
                     )
                 elif args.action == "add" and args.kind == "xunlei":
+                    cfg = {"url": args.endpoint}
+                    if args.download_path:
+                        cfg["download_path"] = args.download_path
                     result = request(
                         "/connections",
                         {
                             "name": args.name,
                             "kind": "xunlei",
-                            "config": {"url": args.endpoint},
+                            "config": cfg,
                         },
                     )
                 elif args.action == "add":

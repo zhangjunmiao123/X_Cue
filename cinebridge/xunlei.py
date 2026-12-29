@@ -218,6 +218,19 @@ class XunleiDirect:
                         break
         return paths
 
+    def _resolved_download_path(self, info: dict) -> str:
+        """Return the configured Xunlei download folder, canonicalized from device info."""
+        requested = str(self.config.get("download_path") or "").strip()
+        if not requested:
+            return ""
+        if "\\" in requested or ".." in requested.split("/") or not requested.startswith("/"):
+            raise ValueError("迅雷下载目录须为绝对路径")
+        wanted = requested.rstrip("/") or "/"
+        for path in self._download_paths(info):
+            if (path.rstrip("/") or "/") == wanted:
+                return path
+        raise ValueError("迅雷客户端未配置该下载目录，请先在官方迅雷客户端中添加或确认")
+
     def user_info(self) -> dict:
         info = self.device_info()
         quota = self._quota_info()
@@ -229,6 +242,7 @@ class XunleiDirect:
             "device": quota["device"],
             "is_connected": True,
             "downloads": self._download_paths(info),
+            "download_path": self._resolved_download_path(info),
             "privilege": quota["privilege"],
             "quota_limit": quota["limit"],
             "quota_usage": quota["usage"],
@@ -295,7 +309,8 @@ class XunleiDirect:
     def prepare(self, folder: str) -> str:
         # Xunlei downloads into the folder configured in the official client; `folder`
         # is the Cue-side grouping label and is deliberately not sent as a cloud path.
-        self.device_info()
+        info = self.device_info()
+        self._resolved_download_path(info)
         return ""
 
     def submit(self, magnet: str, folder: str) -> None:
@@ -321,6 +336,9 @@ class XunleiDirect:
                 "total_file_count": "1",
             },
         }
+        download_path = self._resolved_download_path(info)
+        if download_path:
+            payload["params"]["parent_folder_path"] = download_path
         obj = self._request("POST", "drive/v1/task", body=payload)
         if not isinstance(obj.get("task"), dict):
             raise ValueError("迅雷没有返回已创建的下载任务，请检查客户端状态")

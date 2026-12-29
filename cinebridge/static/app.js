@@ -1536,7 +1536,7 @@
           modeDot.classList.add("ok");
           const acct = d.drive?.config?.account || d.drive?.name || "迅雷";
           modeLabel.textContent = "迅雷自动下载";
-          modePill.title = `${acct} · 点击管理 NAS 迅雷连接`;
+          modePill.title = `${acct} · ${d.drive?.config?.download_path || "迅雷默认下载目录"} · 点击管理 NAS 迅雷连接`;
         } else if (d.drive?.kind === "cd2") {
           modeDot.classList.add("ok");
           modeLabel.textContent = "CD2 自动下载";
@@ -2896,9 +2896,16 @@
     if (!d) return;
     const prevDoubanDraft = preserveDrafts ? $("#setup-douban-input")?.value : undefined;
     const doubanVal = prevDoubanDraft !== undefined ? prevDoubanDraft : d.douban ? d.douban.user_id : "";
+    const prevXunleiUrlDraft = preserveDrafts ? $("#setup-xunlei-url-input")?.value : undefined;
+    const prevXunleiPathDraft = preserveDrafts ? $("#setup-xunlei-path-input")?.value : undefined;
     const drive = d.drive;
     const xunleiConn = (d.connections || []).find((c) => c.kind === "xunlei");
-    const xunleiUrl = xunleiConn?.config?.url || "http://127.0.0.1:23754";
+    const xunleiUrl =
+      prevXunleiUrlDraft !== undefined
+        ? prevXunleiUrlDraft
+        : xunleiConn?.config?.url || "http://127.0.0.1:23754";
+    const xunleiPath =
+      prevXunleiPathDraft !== undefined ? prevXunleiPathDraft : xunleiConn?.config?.download_path || "";
     const isXunlei = state.setupMode === "xunlei";
 
     const xunleiBlock = `
@@ -2923,10 +2930,14 @@
         <label class="field-label" for="setup-xunlei-url-input">官方迅雷客户端地址</label>
         <div class="input-row">
           <input id="setup-xunlei-url-input" class="input" type="text" value="${esc(xunleiUrl)}" placeholder="http://127.0.0.1:23754" />
-          <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="setup">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
         </div>
+        <label class="field-label" for="setup-xunlei-path-input">默认下载目录（可选）</label>
+        <input id="setup-xunlei-path-input" class="input" type="text" value="${esc(xunleiPath)}" placeholder="/vol2/1000/【电影】/" />
       </div>
-      <p class="help">fnOS 默认地址通常为 http://127.0.0.1:23754；X_Cue 容器需使用 host 网络。迅雷下载目录在官方迅雷客户端内设置。</p>
+      <div class="btn-row" style="margin-top:12px;">
+        <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="setup">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
+      </div>
+      <p class="help">下载目录填官方迅雷客户端已有的路径，留空则使用迅雷默认目录。fnOS 默认地址通常为 http://127.0.0.1:23754；X_Cue 容器需使用 host 网络。</p>
     `;
 
     const magnetBlock = `<div class="step-desc">不需要迅雷或 CD2。搜片和豆瓣追更都会整理好高清磁力链，点一下复制；连接 NAS 迅雷后也可以用“迅雷下载”一键提交。</div>`;
@@ -3017,6 +3028,8 @@
       cd2Url: $("#cd2-url", dialogContent)?.value,
       cd2Root: $("#cd2-root", dialogContent)?.value,
       cd2Token: $("#cd2-token", dialogContent)?.value,
+      xunleiUrl: $("#settings-xunlei-url-input", dialogContent)?.value,
+      xunleiPath: $("#settings-xunlei-path-input", dialogContent)?.value,
     };
   }
 
@@ -3038,6 +3051,8 @@
       ["#cd2-url", snap.cd2Url],
       ["#cd2-root", snap.cd2Root],
       ["#cd2-token", snap.cd2Token],
+      ["#settings-xunlei-url-input", snap.xunleiUrl],
+      ["#settings-xunlei-path-input", snap.xunleiPath],
     ];
     for (const [sel, val] of pairs) {
       if (val !== undefined) {
@@ -3167,6 +3182,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     const drive = d.drive;
     const xunleiConn = (d.connections || []).find((c) => c.kind === "xunlei");
     const xunleiUrlVal = xunleiConn?.config?.url || "http://127.0.0.1:23754";
+    const xunleiPathVal = xunleiConn?.config?.download_path || "";
     const isXunlei = state.settingsMode === "xunlei";
     const sources = (d.connections || []).filter((c) => c.kind !== "xunlei" && c.kind !== "cd2");
     const cd2s = (d.connections || []).filter((c) => c.kind === "cd2");
@@ -3198,10 +3214,14 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
             <label class="field-label" for="settings-xunlei-url-input">官方迅雷客户端地址</label>
             <div class="input-row">
               <input id="settings-xunlei-url-input" class="input" type="text" value="${esc(xunleiUrlVal)}" placeholder="http://127.0.0.1:23754" />
-              <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="settings">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
             </div>
+            <label class="field-label" for="settings-xunlei-path-input">默认下载目录（可选）</label>
+            <input id="settings-xunlei-path-input" class="input" type="text" value="${esc(xunleiPathVal)}" placeholder="/vol2/1000/【电影】/" />
           </div>
-          <p class="help">fnOS 默认端口通常是 23754；X_Cue 容器需使用 host 网络才能访问 127.0.0.1。下载目录请在官方迅雷客户端内设置。</p>
+          <div class="btn-row" style="margin-top:12px;">
+            <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="settings">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
+          </div>
+          <p class="help">下载目录填官方迅雷客户端已有的路径，留空则使用迅雷默认目录；例如 /vol2/1000/【电影】/。X_Cue 容器需使用 host 网络才能访问 127.0.0.1。</p>
         </div>
       `
       : `
@@ -3754,7 +3774,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
 
   async function saveXunleiConnection(scope, btn) {
     const inputId = scope === "setup" ? "#setup-xunlei-url-input" : "#settings-xunlei-url-input";
+    const pathInputId = scope === "setup" ? "#setup-xunlei-path-input" : "#settings-xunlei-path-input";
     const url = ($(inputId)?.value || "").trim();
+    const downloadPath = ($(pathInputId)?.value || "").trim();
     if (!url) {
       showToast("请填写官方迅雷客户端的本地地址");
       return;
@@ -3765,13 +3787,13 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     btn.textContent = "连接中…";
     try {
       // The server verifies the official client before overwriting an existing connection.
-      await api("/api/connections", {
+      const saved = await api("/api/connections", {
         method: "POST",
         body: {
           ...(existing ? { id: existing.id } : {}),
           name: existing?.name || "飞牛迅雷",
           kind: "xunlei",
-          config: { url },
+          config: { url, download_path: downloadPath },
           enabled: true,
         },
       });
@@ -3785,7 +3807,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         state.settingsMode = "xunlei";
         renderSettingsDialog({ preserveDrafts: true });
       }
-      showToast("已连接 NAS 迅雷");
+      const savedPath = saved?.config?.download_path || "";
+      showToast(savedPath ? `已连接 NAS 迅雷，下载到 ${savedPath}` : "已连接 NAS 迅雷（使用迅雷默认下载目录）");
     } catch (err) {
       showToast(sanitizeUserErrorMessage(err, "连接迅雷失败"));
     } finally {
