@@ -289,6 +289,52 @@ def test_engine_marks_xunlei_task_completed_from_remote_phase(tmp_path):
     assert done["message"] == "迅雷任务已完成"
 
 
+def test_douban_watchlist_auto_download_enqueues_to_xunlei(tmp_path, monkeypatch):
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    store = app.state.store
+    engine = app.state.engine
+    client = TestClient(app)
+    conn = store.save_connection(
+        {"name": "飞牛迅雷", "kind": "xunlei", "config": {"url": "http://127.0.0.1:23754"}}
+    )
+    store.set_setting("mode", "xunlei")
+    # Avoid hitting Douban during this test; the subscription wiring is what matters.
+    monkeypatch.setattr(engine, "sync", lambda sid: None)
+
+    bound = client.post("/api/cue/douban", json={"input": "12345678", "enabled": True})
+    assert bound.status_code == 200
+    sub = store.subscription(bound.json()["subscription"]["id"])
+    assert sub["auto_download"] is True
+    assert sub["downloader_id"] == conn["id"]
+
+    # The first sync establishes the historical baseline; only a later new "wish"
+    # is allowed to trigger an automatic Xunlei download.
+    engine.ingest(sub["id"], [{"subject_id": "old", "title": "Old Film", "year": 2000}])
+    resource = store.cache_resource(
+        {
+            "title": "沙丘2",
+            "name": "Dune.Part.Two.2024.2160p.mkv",
+            "year": 2024,
+            "resolution": 2160,
+            "magnet": MAGNET,
+            "size": 1,
+            "format": "magnet",
+        },
+        "import",
+    )
+    engine.search = lambda q: {"items": [store.resource(resource["id"])], "errors": []}
+    engine.ingest(sub["id"], [{"subject_id": "new", "title": "沙丘2", "year": 2024}])
+    engine.search_waiting()
+
+    tasks = store.tasks()
+    assert len(tasks) == 1
+    assert tasks[0]["downloader_id"] == conn["id"]
+    assert tasks[0]["status"] == "queued"
+    new_wish = next(w for w in store.watchlist() if w["subject_id"] == "new")
+    assert new_wish["status"] == "queued"
+    assert new_wish["task_id"] == tasks[0]["id"]
+
+
 def test_frontend_uses_xunlei_download_instead_of_local_downloader():
     js = (Path(__file__).resolve().parents[1] / "cinebridge" / "static" / "app.js").read_text(encoding="utf-8")
     assert 'data-action="xunlei-download"' in js

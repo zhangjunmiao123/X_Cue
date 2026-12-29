@@ -160,9 +160,10 @@ cinebridge download <resource-id> --to <connection-id>
 PYTHONUTF8=1 .venv/bin/python -m pytest -q
 ```
 
-本次开发环境（Windows / Python 3.12 / Node 20+ 在 PATH 中）的结果为：**115 passed, 1 skipped**。测试覆盖：
+本次开发环境（Windows / Python 3.12 / Node 20+ 在 PATH 中）的结果为：**116 passed, 1 skipped**。测试覆盖：
 
 - `tests/test_xunlei.py`：页面令牌读取、配额解析、请求头 `pan-auth`、提交体、去重、状态映射、401 后刷新、错误脱敏、API 连接保存/测试/解绑、引擎完成判定、前端使用“迅雷下载”而不再使用本机 `magnet:` 下载器；
+- `tests/test_xunlei.py` 还覆盖豆瓣「想看」的新增条目在迅雷自动模式下是否被加入启用中的迅雷连接。
 - 原有 API、引擎、豆瓣、海报、CD2、CLI、安全和发布检查测试。
 
 测试需要 Node 在 PATH 中（仅一个前端 URL 校验用例会在 Node 中执行前端片段），以及 `tzdata`（Windows Python 下 `zoneinfo` 需要）。
