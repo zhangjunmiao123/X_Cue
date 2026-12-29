@@ -133,7 +133,9 @@ def test_xunlei_submit_is_idempotent_and_polls_task_phase():
 
 def test_xunlei_submit_uses_configured_download_path_with_folder_id():
     captured = {}
+    state = {"posted": False, "posts": 0}
     expected_path = "/vol2/1000/【电影】/"
+    expected_real_path = expected_path + "Dune.mkv"
     folder_id = "folder-123456"
     info = _device_info()
     info["downloads"] = [["", "/var/apps/xunlei/shares/downloads/"], ["", expected_path]]
@@ -151,9 +153,31 @@ def test_xunlei_submit_uses_configured_download_path_with_folder_id():
         if request.url.path == "/device/download_paths":
             return httpx.Response(200, json=[{"RealPath": expected_path, "Id": folder_id}])
         if request.url.path == "/drive/v1/tasks" and request.method == "GET":
+            if state["posted"] and request.url.params.get("space") == TARGET:
+                return httpx.Response(
+                    200,
+                    json={
+                        "tasks": [
+                            {
+                                "id": "task-1",
+                                "type": "user#download-url",
+                                "phase": "PHASE_TYPE_COMPLETE",
+                                "progress": 100,
+                                "params": {
+                                    "info_hash": INFO_HASH,
+                                    "url": MAGNET,
+                                    "real_path": expected_real_path,
+                                },
+                            }
+                        ],
+                        "next_page_token": "",
+                    },
+                )
             return httpx.Response(200, json={"tasks": [], "next_page_token": ""})
         if request.url.path == "/drive/v1/task" and request.method == "POST":
             captured.update(json.loads(request.content))
+            state["posted"] = True
+            state["posts"] += 1
             return httpx.Response(200, json={"task": {"id": "task-1"}})
         raise AssertionError(f"unexpected {request.method} {request.url}")
 
@@ -165,6 +189,10 @@ def test_xunlei_submit_uses_configured_download_path_with_folder_id():
     adapter.submit(MAGNET, "/沙丘2 2024 [a1a1a1a1]")
     assert captured["params"]["parent_folder_path"] == expected_path
     assert captured["params"]["parent_folder_id"] == folder_id
+    assert adapter.status(INFO_HASH)["status"] == "finished"
+    assert adapter.status(INFO_HASH)["files"] == [expected_real_path]
+    adapter.submit(MAGNET, "/沙丘2 2024 [a1a1a1a1]")
+    assert state["posts"] == 1
 
     bad = XunleiDirect(
         {"url": "http://nas.local:23754", "download_path": "/not/exist/"},

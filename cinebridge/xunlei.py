@@ -271,11 +271,13 @@ class XunleiDirect:
             "quota_unlimited": quota["unlimited"],
         }
 
-    def _list_tasks(self, limit: int = 100, max_pages: int = 3) -> list[dict]:
+    def _list_tasks(self, limit: int = 100, max_pages: int = 3, space: str = "") -> list[dict]:
         rows: list[dict] = []
         page_token = ""
         for _ in range(max_pages):
             params: dict[str, str] = {"limit": str(limit)}
+            if space:
+                params["space"] = space
             if page_token:
                 params["page_token"] = page_token
             obj = self._request("GET", "drive/v1/tasks", params=params)
@@ -305,18 +307,24 @@ class XunleiDirect:
         match = re.search(r"urn:btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", url)
         return match.group(1).lower() if match else ""
 
-    def _find_task(self, info_hash: str) -> dict | None:
+    def _find_task(self, info_hash: str, spaces: list[str | None] | None = None) -> dict | None:
         target = (info_hash or "").strip().lower()
         if not target:
             return None
+        if spaces is None:
+            info = self.device_info()
+            device_space = str(info.get("target") or info.get("device_space") or "").strip()
+            # Completed folder-targeted tasks are listed under the device space.
+            spaces = [None, device_space]
         matches = []
-        for task in self._list_tasks():
-            if not self._is_download_task(task):
-                continue
-            params = task.get("params") if isinstance(task.get("params"), dict) else {}
-            url = str(params.get("url") or "").lower()
-            if self._task_hash(task) == target or (url and target in url):
-                matches.append(task)
+        for space in spaces:
+            for task in self._list_tasks(space=space or ""):
+                if not self._is_download_task(task):
+                    continue
+                params = task.get("params") if isinstance(task.get("params"), dict) else {}
+                url = str(params.get("url") or "").lower()
+                if self._task_hash(task) == target or (url and target in url):
+                    matches.append(task)
         if not matches:
             return None
 
@@ -337,13 +345,13 @@ class XunleiDirect:
 
     def submit(self, magnet: str, folder: str) -> None:
         canonical, info_hash = normalize_magnet(magnet)
-        # Make retries idempotent: never create a second task for the same infohash.
-        if self._find_task(info_hash) is not None:
-            return
         info = self.device_info()
         target = str(info.get("target") or info.get("device_space") or "").strip()
         if not target:
             raise ValueError("迅雷客户端没有返回可用的设备标识")
+        # Make retries idempotent: search both the default and device-space lists.
+        if self._find_task(info_hash, spaces=[None, target]) is not None:
+            return
         title = posixpath.basename((folder or "").rstrip("/"))
         title = re.sub(r"\s*\[[0-9a-fA-F]{8}\]$", "", title).strip() or f"X_Cue-{info_hash[:8]}"
         payload = {
