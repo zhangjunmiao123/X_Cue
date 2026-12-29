@@ -3,6 +3,12 @@
 cue-data/
 __pycache__/
 .pytest_cache/
+pytest-of-*/
+pip-build-tracker-*/
+pip-ephem-wheel-cache-*/
+pip-install-*/
+pip-unpack-*/
+pip-metadata-*/
 .ruff_cache/
 *.egg-info/
 build/
