@@ -50,7 +50,7 @@ from .core import (
     torrent_magnet,
 )
 from .engine import DEFAULT_PUBLIC_GATEWAY, DRIVE_KINDS, Engine
-from .p115 import P115Direct, qr_image, qr_poll, qr_start
+from .xunlei import XunleiDirect
 
 
 class DemoModeBlocked(Exception):
@@ -221,12 +221,12 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 """
 
 _BRAND_SVG = (
-    '<div class="brand" aria-label="Cue">'
+    '<div class="brand" aria-label="X_Cue">'
     '<svg viewBox="0 0 36 36" aria-hidden="true">'
     '<path class="brand-arc" d="M15.5 8.5a9.5 9.5 0 1 0 0 19" />'
     '<path class="brand-play" d="m19.5 11.5 10 6.5-10 6.5z" />'
     "</svg>"
-    "<span>Cue</span>"
+    "<span>X_Cue</span>"
     "</div>"
 )
 
@@ -237,15 +237,15 @@ def _render_external_blocked_html() -> str:
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <title>Cue · 外网访问已受保护</title>
+    <title>X_Cue · 外网访问已受保护</title>
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
     <style>{_GATE_BASE_CSS}</style>
   </head>
   <body>
     <main class="card">
       {_BRAND_SVG}
-      <h1>Cue · 外网访问已受保护</h1>
-      <p>Cue 是个人私有影音工具，默认仅在家庭局域网与 Tailscale 内免密使用。如需通过公网或域名远程访问，请先在局域网打开 Cue，进入 设置 -&gt; 外网访问保护 设置你的个人访问密码。</p>
+      <h1>X_Cue · 外网访问已受保护</h1>
+      <p>X_Cue 是基于 Cue 二次开发的个人私有影音工具，默认仅在家庭局域网与 Tailscale 内免密使用。如需通过公网或域名远程访问，请先在局域网打开 X_Cue，进入 设置 -&gt; 外网访问保护 设置你的个人访问密码。</p>
       <p class="foot">家庭局域网与 Tailscale 设备直连不受影响，打开即用。</p>
     </main>
   </body>
@@ -258,7 +258,7 @@ def _render_external_login_html() -> str:
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <title>Cue · 外网访问验证</title>
+    <title>X_Cue · 外网访问验证</title>
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
     <style>{_GATE_BASE_CSS}</style>
   </head>
@@ -266,7 +266,7 @@ def _render_external_login_html() -> str:
     <main class="card">
       {_BRAND_SVG}
       <h1>输入个人访问密码</h1>
-      <p>当前正通过外部网络访问你的私有 Cue 实例，验证密码后将在本设备保持 30 天登录。</p>
+      <p>当前正通过外部网络访问你的私有 X_Cue 实例，验证密码后将在本设备保持 30 天登录。</p>
       <form id="cue-unlock-form" action="/api/auth/login" method="post">
         <input
           id="cue-password"
@@ -387,36 +387,19 @@ class Model(BaseModel):
 class Connection(Model):
     id: str | None = None
     name: str = Field(min_length=1, max_length=100)
-    kind: Literal["alist", "json", "cd2", "gateway", "p115"]
+    kind: Literal["alist", "json", "cd2", "gateway", "xunlei"]
     config: dict[str, str]
     enabled: bool = True
 
 
 class CueModeBody(Model):
-    mode: Literal["115", "magnet"]
+    mode: Literal["xunlei", "magnet"]
     setup_done: bool = True
 
 
 class CueDoubanBody(Model):
     input: str = Field(min_length=1, max_length=1000)
     enabled: bool = True
-
-
-class QrStartBody(Model):
-    app: str = "alipaymini"
-
-
-class QrPollBody(Model):
-    uid: str = Field(min_length=8, max_length=128)
-    time: int = 0
-    sign: str = ""
-    app: str = "alipaymini"
-    root: str = "/Cue影音"
-
-
-class P115FolderBody(Model):
-    root: str = Field(min_length=1, max_length=300)
-    create: bool = False
 
 
 class ShortcutBody(BaseModel):
@@ -518,7 +501,7 @@ def create_app(
     def _guard_demo():
         if is_demo:
             raise DemoModeBlocked(
-                "当前为在线体验站（可直接搜片与复制 4K 磁力）；如需绑定私人 115 网盘与豆瓣自动追更，请一行命令部署到你自己的电脑或飞牛 NAS"
+                "当前为在线体验站（可直接搜片与复制 4K 磁力）；如需连接 NAS 迅雷与豆瓣自动追更，请把它们部署到你自己的飞牛 NAS 或电脑"
             )
 
     @asynccontextmanager
@@ -537,7 +520,7 @@ def create_app(
             lockfile.close()
 
     app = FastAPI(
-        title="Cue", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+        title="X_Cue", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     app.state.store, app.state.engine = store, engine
     auth_guard_lock = threading.Lock()
@@ -830,7 +813,7 @@ def create_app(
 
     @app.get("/healthz")
     def health():
-        return {"ok": True, "status": "ok", "app": "Cue", "version": __version__, "demo_mode": is_demo}
+        return {"ok": True, "status": "ok", "app": "X_Cue", "version": __version__, "demo_mode": is_demo}
 
     @app.post("/api/auth/login")
     def auth_login(body: AuthLoginBody, request: Request):
@@ -889,10 +872,19 @@ def create_app(
         _guard_demo()
         payload = body.model_dump(exclude_none=True)
         cfg = dict(payload.get("config", {}))
-        if body.kind == "p115":
-            if set(cfg) - {"cookie", "root", "account", "uid"}:
-                raise ValueError("不支持的 115 配置字段")
-            cfg["root"] = normalize_cloud_path(cfg.get("root"), default="/Cue影音")
+        if body.kind == "xunlei":
+            if set(cfg) - {"url", "account", "root"}:
+                raise ValueError("不支持的迅雷配置字段")
+            if not str(cfg.get("url", "")).strip():
+                raise ValueError("请填写官方迅雷客户端的本地地址")
+            adapter = XunleiDirect({"url": cfg["url"]})
+            try:
+                info = adapter.user_info()
+                cfg["url"] = adapter.base_url
+                cfg["account"] = info["account"]
+            finally:
+                adapter.close()
+            cfg["root"] = "/"
         else:
             if set(cfg) - {"url", "token", "root", "strip_prefix", "username", "password"}:
                 raise ValueError("不支持的连接配置字段")
@@ -919,11 +911,18 @@ def create_app(
             raise ValueError("连接不存在或凭据已损坏，请重新保存配置")
         adapter = None
         try:
-            if c["kind"] == "p115":
-                adapter = P115Direct(c["config"])
+            if c["kind"] == "xunlei":
+                adapter = XunleiDirect(c["config"])
                 info = adapter.user_info()
-                rem = f"，剩余空间 {info['space_remain']}" if info.get("space_remain") else ""
-                return {"ok": True, "message": f"已连上 115（{info['account']}）{rem}"}
+                quota = (
+                    "不限"
+                    if info.get("quota_unlimited")
+                    else f"剩余 {max(0, int(info.get('quota_limit', 0)) - int(info.get('quota_usage', 0)))}"
+                )
+                return {
+                    "ok": True,
+                    "message": f"已连上迅雷（{info['account']} · {info['device']}），今日任务配额：{quota}",
+                }
             if c["kind"] == "cd2":
                 adapter = CD2(c["config"])
                 entries = adapter.ls(c["config"].get("root", "/"))
@@ -1021,7 +1020,7 @@ def create_app(
                 store.update_task(tid, status="cancelled", message="已取消本地待提交任务")
                 store.release_watchlist_task(tid)
             else:
-                raise ValueError("当前状态不允许此操作；已提交任务请在 115 网盘或下载端中处理")
+                raise ValueError("当前状态不允许此操作；已提交的任务请在官方迅雷客户端或下载端中处理")
             updated = store.task(tid)
         if woke:
             engine.wake()
@@ -1035,13 +1034,13 @@ def create_app(
     def browse_library(connection_id: str, path: str = ""):
         _guard_demo()
         c = store.connection(connection_id, private=True)
-        if not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
-            raise ValueError("请先连接 115 网盘")
+        if not c or c["kind"] != "cd2" or not c["enabled"]:
+            raise ValueError("片库浏览仅支持 CD2；迅雷模式请在官方迅雷客户端查看下载目录")
         root = posixpath.normpath(c["config"].get("root", "/"))
         requested = posixpath.normpath(path or root)
         if requested != root and not requested.startswith(root.rstrip("/") + "/"):
             raise ValueError("只能浏览已配置的片库目录")
-        adapter = P115Direct(c["config"]) if c["kind"] == "p115" else CD2(c["config"])
+        adapter = CD2(c["config"])
         try:
             items = adapter.ls(requested)
             items = sorted(items, key=lambda f: (not f["is_dir"], f["name"].casefold()))
@@ -1052,7 +1051,7 @@ def create_app(
                 "items": items,
             }
         except Exception:
-            raise ValueError("片库暂时无法读取，请检查 115 连接") from None
+            raise ValueError("片库暂时无法读取，请检查 CD2 连接") from None
         finally:
             adapter.close()
 
@@ -1067,7 +1066,7 @@ def create_app(
             if body.auto_download:
                 c = store.connection(body.downloader_id)
                 if not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
-                    raise ValueError("自动下载需要已启用的 115 连接")
+                    raise ValueError("自动下载需要已启用的迅雷或 CD2 连接")
             if body.id:
                 old = store.subscription(body.id)
                 if not old:
@@ -1221,8 +1220,8 @@ def create_app(
     def _active_drive(conns_list=None):
         all_conns = conns_list if conns_list is not None else store.connections()
         conns = [c for c in all_conns if c["kind"] in DRIVE_KINDS and c["enabled"]]
-        p115s = [c for c in conns if c["kind"] == "p115"]
-        return p115s[0] if p115s else (conns[0] if conns else None)
+        xunleis = [c for c in conns if c["kind"] == "xunlei"]
+        return xunleis[0] if xunleis else (conns[0] if conns else None)
 
     shortcut_file = Path(__file__).parent / "shortcuts" / "cue.shortcut"
     lan_ip_cache: dict[str, object] = {"ts": 0.0, "ip": ""}
@@ -1292,7 +1291,7 @@ def create_app(
                 "is_external_request": False,
                 "mode": "magnet",
                 "setup_done": True,
-                "has_115": False,
+                "has_xunlei": False,
                 "has_source": has_source,
                 "drive": None,
                 "sources": [],
@@ -1308,7 +1307,7 @@ def create_app(
         subs = store.subscriptions()
         mode = store.get_setting("mode", "")
         if not mode:
-            mode = "115" if drive else ""
+            mode = "xunlei" if drive else ""
         setup_done = store.get_setting("setup_done", "") == "1" or bool(drive) or mode == "magnet"
         wl = []
         for row in store.watchlist():
@@ -1323,9 +1322,9 @@ def create_app(
             "lan_url": _compute_lan_url(request),
             "remote_password_enabled": store.has_remote_password(),
             "is_external_request": _is_external,
-            "mode": mode or ("115" if drive else "magnet"),
+            "mode": mode or ("xunlei" if drive else "magnet"),
             "setup_done": setup_done,
-            "has_115": bool(drive),
+            "has_xunlei": bool(drive and drive.get("kind") == "xunlei"),
             "has_source": has_source,
             "drive": drive,
             "sources": sources,
@@ -1390,7 +1389,7 @@ def create_app(
             drive = _active_drive()
             for old_sub in store.subscriptions():
                 sub = dict(old_sub)
-                if body.mode == "115" and drive:
+                if body.mode == "xunlei" and drive:
                     sub["auto_download"] = True
                     sub["downloader_id"] = drive["id"]
                     promote_drive_id = drive["id"]
@@ -1408,8 +1407,8 @@ def create_app(
         uid = extract_douban_user_id(body.input)
         with engine.lock:
             drive = _active_drive()
-            mode = store.get_setting("mode", "") or ("115" if drive else "magnet")
-            auto_dl = bool(drive) and mode == "115"
+            mode = store.get_setting("mode", "") or ("xunlei" if drive else "magnet")
+            auto_dl = bool(drive) and mode == "xunlei"
             subs = store.subscriptions()
             if subs and subs[0]["user_id"] == uid:
                 sub = store.save_subscription(
@@ -1453,111 +1452,14 @@ def create_app(
                 store.delete_subscription(old["id"])
         return {"ok": True}
 
-    @app.delete("/api/cue/115")
-    def cue_unbind_115(request: Request):
+    @app.delete("/api/cue/xunlei")
+    def cue_unbind_xunlei(request: Request):
         _guard_demo()
         with engine.lock:
-            store.unbind_p115()
+            store.unbind_xunlei()
             if not _active_drive():
                 store.set_setting("mode", "magnet")
         return cue_state(request)
-
-    @app.post("/api/115/qr/start")
-    def api_115_qr_start(body: QrStartBody | None = None):
-        _guard_demo()
-        app_name = body.app if body else "alipaymini"
-        tok = qr_start(app_name)
-        tok["image_url"] = f"/api/115/qr/image?uid={tok['uid']}&app={tok['app']}"
-        return tok
-
-    @app.get("/api/115/qr/image")
-    def api_115_qr_image(uid: str, app: str = "alipaymini"):
-        _guard_demo()
-        png = qr_image(uid, app)
-        return Response(content=png, media_type="image/png", headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/115/qr/poll")
-    def api_115_qr_poll(body: QrPollBody):
-        _guard_demo()
-        res = qr_poll(body.uid, body.time, body.sign, body.app)
-        if res.get("state") != "confirmed":
-            return res
-        root = normalize_cloud_path(body.root, default="/Cue影音")
-        with engine.lock:
-            existing = [c for c in store.connections() if c["kind"] == "p115"]
-            cid = existing[0]["id"] if existing else "p115-direct"
-            conn = store.save_connection(
-                {
-                    "id": cid,
-                    "name": f"115 · {res['account']}",
-                    "kind": "p115",
-                    "config": {
-                        "cookie": res["cookie"],
-                        "account": res["account"],
-                        "uid": res["user_id"],
-                        "root": root,
-                    },
-                    "enabled": True,
-                }
-            )
-            store.set_setting("mode", "115")
-            store.set_setting("setup_done", "1")
-            subs = store.subscriptions()
-            has_sub = bool(subs)
-            for old_sub in subs:
-                sub = dict(old_sub)
-                sub["auto_download"] = True
-                sub["downloader_id"] = cid
-                store.save_subscription(sub)
-        if has_sub:
-            engine.promote_ready_magnets_to_drive(cid)
-            engine.trigger_search_async()
-        return {"state": "confirmed", "account": res["account"], "connection": conn}
-
-    @app.get("/api/115/folders")
-    def api_115_folders(path: str = "/"):
-        _guard_demo()
-        drive = _active_drive()
-        if not drive:
-            raise ValueError("尚未绑定 115 网盘")
-        full = store.connection(drive["id"], private=True)
-        norm_path = normalize_cloud_path(path, default="/")
-        is_p115 = full["kind"] == "p115"
-        adapter = P115Direct(full["config"]) if is_p115 else CD2(full["config"])
-        try:
-            raw_items = (
-                adapter.ls_dirs(norm_path) if hasattr(adapter, "ls_dirs") else adapter.ls(norm_path)
-            )
-            items = [x for x in raw_items if x.get("is_dir")]
-            items.sort(key=lambda x: x["name"].casefold())
-            return {"path": norm_path, "current_root": full["config"].get("root", "/Cue影音"), "folders": items}
-        finally:
-            adapter.close()
-
-    @app.post("/api/115/folder")
-    def api_115_set_folder(body: P115FolderBody):
-        _guard_demo()
-        drive = _active_drive()
-        if not drive:
-            raise ValueError("尚未绑定 115 网盘")
-        root = normalize_cloud_path(body.root, default="/Cue影音")
-        full = store.connection(drive["id"], private=True)
-        if not full or full.get("broken"):
-            raise ValueError("115 连接无效，请重新扫码绑定")
-        if body.create:
-            adapter = P115Direct(full["config"]) if full["kind"] == "p115" else CD2(full["config"])
-            try:
-                adapter.prepare(root)
-            finally:
-                adapter.close()
-        with engine.lock:
-            latest = store.connection(drive["id"], private=True)
-            if not latest or latest.get("broken"):
-                raise ValueError("115 连接已解绑或变更，请重新保存")
-            cfg = dict(latest["config"], root=root)
-            return store.save_connection(
-                {"id": latest["id"], "name": latest["name"], "kind": latest["kind"], "config": cfg, "enabled": True}
-            )
 
     @app.post("/api/cue/shortcut")
     async def api_cue_shortcut(request: Request, format: str = "json"):
@@ -1571,7 +1473,7 @@ def create_app(
             return {"ok": False, "action": "error", "message": msg, "detail": msg}
 
         if "multipart/form-data" not in ctype and _looks_like_binary_media(raw_bytes, ctype):
-            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到 Cue")
+            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到 X_Cue")
 
         q_val, t_val, auto_enq = "", "", True
         saw_binary_part = False
@@ -1620,7 +1522,7 @@ def create_app(
             return _err_out("请求格式无法识别，请更新快捷指令后重试")
 
         if not q_val and not t_val and saw_binary_part:
-            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到 Cue")
+            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到 X_Cue")
 
         cands = extract_shortcut_candidates(q_val, t_val)
         if is_demo:
@@ -1652,20 +1554,20 @@ def create_app(
             res_label = "4K UHD" if res_num >= 2160 else (f"{res_num}P" if res_num >= 720 else "高清")
             drive = None if is_demo else _active_drive()
             saved_mode = "" if is_demo else store.get_setting("mode", "")
-            mode = "magnet" if is_demo else (saved_mode or ("115" if drive else "magnet"))
+            mode = "magnet" if is_demo else (saved_mode or ("xunlei" if drive else "magnet"))
 
-            if not is_demo and auto_enq and mode == "115" and drive:
+            if not is_demo and auto_enq and mode == "xunlei" and drive:
                 try:
                     task = engine.enqueue_resource(chosen["id"], drive["id"])
                     engine.wake()
                 except Exception as exc:
-                    return _err_out(str(exc) if is_safe_user_error(exc) else "提交 115 离线任务失败")
-                msg = f"已自动入库 115：《{clean_title}》（{res_label}）"
+                    return _err_out(str(exc) if is_safe_user_error(exc) else "提交迅雷下载任务失败")
+                msg = f"已自动提交迅雷下载：《{clean_title}》（{res_label}）"
                 if as_text:
                     return Response(msg, media_type="text/plain; charset=utf-8")
                 return {
                     "ok": True,
-                    "action": "queued_115",
+                    "action": "queued_xunlei",
                     "query": matched_query,
                     "title": clean_title,
                     "resource_name": chosen.get("name") or clean_title,
@@ -1679,8 +1581,8 @@ def create_app(
                 mag = chosen.get("magnet") or engine.resolve(chosen["id"])
             except Exception as exc:
                 return _err_out(str(exc) if is_safe_user_error(exc) else "提取高清磁力链失败")
-            if not is_demo and auto_enq and saved_mode == "115" and not drive:
-                msg = f"尚未连接 115 网盘，已改为提取《{clean_title}》（{res_label}）高清磁力链"
+            if not is_demo and auto_enq and saved_mode == "xunlei" and not drive:
+                msg = f"尚未连接迅雷，已改为提取《{clean_title}》（{res_label}）高清磁力链"
             else:
                 msg = f"已找到《{clean_title}》（{res_label}）高清磁力链"
             if as_text:
@@ -1705,14 +1607,14 @@ def create_app(
         return FileResponse(
             shortcut_file,
             media_type="application/octet-stream",
-            filename="Cue.shortcut",
+            filename="X_Cue.shortcut",
         )
 
     @app.get("/api/diagnostics")
     def diagnostics():
         if is_demo:
             return {
-                "app": "Cue",
+                "app": "X_Cue",
                 "version": __version__,
                 "demo_mode": True,
                 "mode": "magnet",
@@ -1724,13 +1626,13 @@ def create_app(
             }
         conns = store.connections()
         return {
-            "app": "Cue",
+            "app": "X_Cue",
             "version": __version__,
             "mode": store.get_setting("mode", ""),
             "connections": [
                 {
                     "kind": c["kind"],
-                    "name": "115 网盘" if c["kind"] == "p115" else c["name"],
+                    "name": "迅雷（官方 NAS 客户端）" if c["kind"] == "xunlei" else c["name"],
                     "enabled": bool(c["enabled"]),
                     "root": c["config"].get("root", ""),
                 }

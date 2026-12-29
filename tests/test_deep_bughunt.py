@@ -36,7 +36,7 @@ from cinebridge.core import (
     normalize_magnet,
 )
 from cinebridge.engine import Engine
-from cinebridge.p115 import P115Direct
+from cinebridge.xunlei import XunleiAuthError
 
 MAG_HEX_A = "a1" * 20
 MAG_A = f"magnet:?xt=urn:btih:{MAG_HEX_A}"
@@ -49,7 +49,7 @@ def test_healthz_signature_and_lan_url_contract(tmp_path, monkeypatch):
     local_client = TestClient(local_app)
     hz = local_client.get("/healthz").json()
     assert hz["ok"] is True
-    assert hz["app"] == "Cue"
+    assert hz["app"] == "X_Cue"
     assert hz["version"] == __version__
 
     st = local_client.get("/api/cue/state", headers={"Host": "127.0.0.1:8766"}).json()
@@ -403,8 +403,8 @@ def test_shortcut_numeric_titles_no_blind_fallback_binary_guard_and_async_nonblo
     )
     client = TestClient(app)
 
-    # 1) Numeric movie 《1917》 matches cleanly even with extra JSON fields and mode=115 unbound
-    store.set_setting("mode", "115")
+    # 1) Numeric movie 《1917》 matches cleanly even with extra JSON fields and unbound Xunlei mode
+    store.set_setting("mode", "xunlei")
     r_1917 = client.post(
         "/api/cue/shortcut",
         json={"text": "19:42\n《1917》\n豆瓣评分 8.5", "extra_shortcut_field": "ignored"},
@@ -413,7 +413,7 @@ def test_shortcut_numeric_titles_no_blind_fallback_binary_guard_and_async_nonblo
     body_1917 = r_1917.json()
     assert body_1917["ok"] is True
     assert body_1917["magnet"] == MAG_A
-    assert "尚未连接 115" in body_1917["message"]
+    assert "尚未连接迅雷" in body_1917["message"]
 
     # 2) Unavailable film with "IMAX" on screen MUST NOT blind-fallback to "IMAX 演示片"
     r_miss = client.post(
@@ -463,73 +463,51 @@ def test_shortcut_numeric_titles_no_blind_fallback_binary_guard_and_async_nonblo
     asyncio.run(verify_nonblocking())
 
 
-def test_p115_unbind_releases_inflight_watchlist_10008_completion_and_corrupt_conn(tmp_path):
+def test_xunlei_unbind_releases_inflight_watchlist_and_corrupt_conn(tmp_path, monkeypatch):
     assert normalize_cloud_path(" /Cue影音/4K电影/ ") == "/Cue影音/4K电影"
     assert normalize_cloud_path("///") == "/"
 
-    # 1) P115Direct multi-page (<30 items/page) polling + errcode 10008 existing file_id completion
-    def p115_handler(req: httpx.Request) -> httpx.Response:
-        url = str(req.url)
-        if "ct=offline&ac=space" in url:
-            return httpx.Response(200, json={"sign": "s", "time": 1700000000})
-        if "ac=task_lists" in url:
-            body = req.content.decode()
-            if "page=1" in body:
-                # 15 tasks (< 30) on page 1 with page_count=2
-                others = [{"info_hash": f"{i:040x}", "status": 1, "percentDone": 10} for i in range(15)]
-                return httpx.Response(200, json={"state": True, "page_count": 2, "tasks": others})
-            return httpx.Response(
-                200,
-                json={
-                    "state": True,
-                    "page_count": 2,
-                    "tasks": [
-                        {
-                            "info_hash": MAG_HEX_A,
-                            "status": 2,
-                            "percentDone": 100,
-                            "file_id": "777",
-                        }
-                    ],
-                },
-            )
-        if "webapi.115.com/files/add" in url:
-            return httpx.Response(200, json={"state": True, "cid": "500"})
-        if "webapi.115.com/files" in url:
-            cid = req.url.params.get("cid")
-            if cid == "777":
-                return httpx.Response(
-                    200,
-                    json={"state": True, "data": [{"n": "Existing10008.mkv", "fid": "f1", "s": 88888}]},
-                )
-            return httpx.Response(200, json={"state": True, "data": []})
-        if "ac=add_task_url" in url:
-            return httpx.Response(200, json={"state": False, "errno": 10008, "error_msg": "任务已存在"})
-        raise AssertionError(f"Unexpected 115 URL: {url}")
-
-    p_http = httpx.Client(transport=httpx.MockTransport(p115_handler))
     app = create_app(tmp_path, worker=False, use_default_source=False)
     store = app.state.store
     engine = app.state.engine
-    engine.downloader_factory = lambda c: P115Direct(c["config"], http=p_http)
 
+    class FakeXunlei:
+        def __init__(self, cfg):
+            pass
+
+        def prepare(self, folder):
+            return ""
+
+        def submit(self, magnet, folder):
+            pass
+
+        def status(self, info_hash, folder):
+            return {"status": "finished", "progress": 100.0, "files": ["/downloads/Existing.mkv"]}
+
+        def media_files(self, folder):
+            return []
+
+        def close(self):
+            pass
+
+    engine.downloader_factory = lambda c: FakeXunlei(c["config"])
     conn = store.save_connection(
         {
-            "id": "p115-direct",
-            "name": "115",
-            "kind": "p115",
-            "config": {"cookie": "UID=1_A1_1; CID=x; SEID=y", "root": "/Cue影音/"},
+            "id": "xunlei-direct",
+            "name": "飞牛迅雷",
+            "kind": "xunlei",
+            "config": {"url": "http://127.0.0.1:23754"},
+            "enabled": True,
         }
     )
-    assert conn["config"]["root"] == "/Cue影音"
-    t_dup = store.enqueue("沙丘2", MAG_A, conn["id"], "/Cue影音")
+    t_done = store.enqueue("沙丘2", MAG_A, conn["id"], "/")
     engine.tick()
     engine.tick()
-    done_task = store.task(t_dup["id"])
+    done_task = store.task(t_done["id"])
     assert done_task["status"] == "completed"
-    assert any("Existing10008.mkv" in f for f in done_task["files"])
+    assert any("Existing.mkv" in f for f in done_task["files"])
 
-    # 2) Unbinding 115 cancels in-flight downloading tasks and unlocks watchlist items
+    # Unbinding Xunlei cancels in-flight downloading tasks and unlocks watchlist items.
     sub = store.save_subscription(
         {
             "name": "豆瓣",
@@ -542,18 +520,18 @@ def test_p115_unbind_releases_inflight_watchlist_10008_completion_and_corrupt_co
     )
     engine.ingest(sub["id"], [{"subject_id": "200", "title": "奥本海默", "year": 2023}])
     wl = store.watchlist()[0]
-    t_inflight = store.enqueue("奥本海默", "magnet:?xt=urn:btih:" + "c3" * 20, conn["id"], "/Cue影音")
+    t_inflight = store.enqueue("奥本海默", "magnet:?xt=urn:btih:" + "c3" * 20, conn["id"], "/")
     store.update_task(t_inflight["id"], status="downloading")
     with store.write_db() as db:
         db.execute("UPDATE watchlist SET status='queued', task_id=? WHERE id=?", (t_inflight["id"], wl["id"]))
 
     client = TestClient(app)
-    assert client.delete("/api/cue/115").status_code == 200
+    assert client.delete("/api/cue/xunlei").status_code == 200
     assert store.task(t_inflight["id"])["status"] == "cancelled"
     assert store.watchlist()[0]["status"] == "baseline"
     assert store.watch_item(wl["id"])["status"] == "waiting"
 
-    # 3) Corrupt ciphertext row in connections does NOT crash /api/cue/state or /api/diagnostics
+    # Corrupt ciphertext row in connections does NOT crash /api/cue/state or /api/diagnostics.
     with store.write_db() as db:
         db.execute(
             "INSERT INTO connections(id,name,kind,config,enabled) VALUES ('bad1','Corrupt','gateway','not-fernet',1)"
@@ -612,8 +590,8 @@ def test_cd2_recursive_prepare_and_cli_missing_file_message(tmp_path):
     server.start()
     try:
         cd = CD2({"url": f"http://127.0.0.1:{port}", "token": "t"})
-        cd.prepare("/115/Cue影音/4K电影/")
-        assert created == [("/", "115"), ("/115", "Cue影音"), ("/115/Cue影音", "4K电影")]
+        cd.prepare("/media/Cue影音/4K电影/")
+        assert created == [("/", "media"), ("/media", "Cue影音"), ("/media/Cue影音", "4K电影")]
         cd.close()
     finally:
         server.stop(0).wait()
@@ -640,32 +618,46 @@ def test_cd2_recursive_prepare_and_cli_missing_file_message(tmp_path):
     assert "无法连接本地服务" not in r_cli.stderr
 
 
-def test_p115_auth_expiry_html_redirect_reporting_and_poster_zero_byte_self_heal(tmp_path, monkeypatch):
+def test_xunlei_auth_expiry_reporting_and_poster_zero_byte_self_heal(tmp_path, monkeypatch):
     from cinebridge import connectors
-
-    # 1) 115 returning HTML login page on expired cookie reports clean P115AuthError, never JSONDecodeError
-    def html_login_handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text="<html>Please login</html>", headers={"content-type": "text/html"})
 
     app = create_app(tmp_path, worker=False, use_default_source=False)
     store = app.state.store
     engine = app.state.engine
-    engine.downloader_factory = lambda c: P115Direct(
-        c["config"], http=httpx.Client(transport=httpx.MockTransport(html_login_handler))
-    )
+
+    class AuthExpiredXunlei:
+        def __init__(self, cfg):
+            pass
+
+        def prepare(self, folder):
+            return ""
+
+        def submit(self, magnet, folder):
+            pass
+
+        def status(self, info_hash, folder):
+            raise XunleiAuthError("迅雷本机接口鉴权失败，请在官方迅雷客户端确认已登录后重试")
+
+        def media_files(self, folder):
+            return []
+
+        def close(self):
+            pass
+
+    engine.downloader_factory = lambda c: AuthExpiredXunlei(c["config"])
     conn = store.save_connection(
-        {"name": "115", "kind": "p115", "config": {"cookie": "UID=1_A1_1", "root": "/Cue影音"}}
+        {"name": "飞牛迅雷", "kind": "xunlei", "config": {"url": "http://127.0.0.1:23754"}}
     )
-    t = store.enqueue("沙丘2", MAG_A, conn["id"], "/Cue影音")
+    t = store.enqueue("沙丘2", MAG_A, conn["id"], "/")
     store.update_task(t["id"], status="downloading")
     engine.tick()
     polled = store.task(t["id"])
-    assert "115 登录态" in polled["message"]
+    assert "鉴权失败" in polled["message"]
     assert "Expecting value" not in polled["message"]
-    assert any("115 登录态" in e["message"] for e in store.events())
+    assert any("鉴权失败" in e["message"] for e in store.events())
 
-    # 2) 0-byte corrupted poster file on disk self-heals on next GET /api/posters/{id}
-    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"x" * 64
+    # 0-byte corrupted poster file on disk self-heals on next GET /api/posters/{id}.
+    jpeg_bytes = bytes.fromhex("ffd8ffe0") + b"x" * 64
     monkeypatch.setattr(app_mod, "fetch_poster", lambda url, http=None, limit=5242880: jpeg_bytes)
     monkeypatch.setattr(connectors, "fetch_poster", lambda url, http=None, limit=5242880: jpeg_bytes)
     sub = store.save_subscription({"name": "x", "user_id": "u", "statuses": ["wish"]})
@@ -708,4 +700,3 @@ def test_cli_serve_writes_and_cleans_pid_and_prints_lan_url(tmp_path, monkeypatc
     assert not (tmp_path / "serve.pid").exists()
     assert "http://127.0.0.1:8766" in out
     assert "http://192.168.31.77:8766" in out
-

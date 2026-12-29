@@ -1,0 +1,15 @@
+X_Cue
+Copyright 2026 zhangjunmiao123
+
+This product is a derivative work based on Cue:
+  Cue
+  Copyright Mukicheung
+  https://github.com/Mukicheung/Cue
+
+Cue is licensed under the Apache License, Version 2.0. The upstream LICENSE
+file is retained verbatim in this repository. X_Cue modifications, including
+the Xunlei LocalNas adapter and the removal of the 115 integration, are
+provided under the same Apache License, Version 2.0.
+
+The X_Cue name and changes are not endorsed by the upstream author unless
+explicitly stated.

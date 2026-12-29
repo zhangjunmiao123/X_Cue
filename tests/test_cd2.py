@@ -54,10 +54,10 @@ def test_cd2_actual_grpc_wire_submission_and_completion():
     server.start()
     try:
         cd = CD2({"url": f"http://127.0.0.1:{port}", "token": "test-token"})
-        cd.submit("magnet:?xt=urn:btih:" + "ab" * 20, "/115/Movies")
-        assert seen[0][1] == "/115/Movies"
-        assert cd.status("ab" * 20, "/115/Movies")["status"] == "finished"
-        assert cd.media_files("/115/Movies")[0]["size"] == 123
+        cd.submit("magnet:?xt=urn:btih:" + "ab" * 20, "/media/Movies")
+        assert seen[0][1] == "/media/Movies"
+        assert cd.status("ab" * 20, "/media/Movies")["status"] == "finished"
+        assert cd.media_files("/media/Movies")[0]["size"] == 123
         cd.close()
     finally:
         server.stop(0).wait()
@@ -94,7 +94,7 @@ def test_cd2_uses_pagination_instead_of_unbounded_legacy_listing():
     server.start()
     try:
         cd = CD2({"url": f"http://127.0.0.1:{port}", "token": "test"})
-        assert cd.status("ab" * 20, "/115/Movies")["status"] == "finished"
+        assert cd.status("ab" * 20, "/media/Movies")["status"] == "finished"
         assert seen == [1, 2]
         cd.close()
     finally:

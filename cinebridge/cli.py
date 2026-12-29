@@ -13,7 +13,7 @@ import httpx
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="cinebridge", description="Cue · 搜片、豆瓣追更、115 自动入库")
+    p = argparse.ArgumentParser(prog="x-cue", description="X_Cue（基于 Cue）· 搜片、豆瓣追更、迅雷自动下载")
     p.add_argument("--url", default=os.environ.get("CINEBRIDGE_URL", "http://127.0.0.1:8766"))
     p.add_argument(
         "--data", default=os.environ.get("CINEBRIDGE_DATA", str(Path.home() / ".local/share/cinebridge"))
@@ -38,7 +38,7 @@ def parser():
     imp.add_argument("--json", action="store_true")
     download = sub.add_parser("download")
     download.add_argument("resource_id")
-    download.add_argument("--to", default="", help="多个 CD2 连接时选择保存位置")
+    download.add_argument("--to", default="", help="多个下载连接时选择连接")
     download.add_argument("--json", action="store_true")
     export = sub.add_parser("export", help="把搜索结果导出为逐行磁力链接")
     export.add_argument("query")
@@ -50,13 +50,13 @@ def parser():
             cmd.add_argument(
                 "--confirm-not-submitted",
                 action="store_true",
-                help="已手动确认 CD2 没有此任务，允许重试不确定的提交",
+                help="已手动确认迅雷 / CD2 没有此任务，允许重试不确定的提交",
             )
     conn = sub.add_parser("connections")
     conn.add_argument("--json", action="store_true")
     conn_sub = conn.add_subparsers(dest="action")
     add = conn_sub.add_parser("add")
-    add.add_argument("--kind", choices=["cd2", "alist", "json", "gateway"], required=True)
+    add.add_argument("--kind", choices=["xunlei", "cd2", "alist", "json", "gateway"], required=True)
     add.add_argument("--name", required=True)
     add.add_argument("--endpoint", required=True)
     add.add_argument("--root", default="/")
@@ -114,17 +114,17 @@ def main():
             pid_path.write_text(my_pid + "\n", encoding="utf-8")
 
         if args.host in ("0.0.0.0", "::"):
-            print(f"Cue (本机) -> http://127.0.0.1:{args.port}", flush=True)
+            print(f"X_Cue (本机) -> http://127.0.0.1:{args.port}", flush=True)
             lan_ip = detect_lan_ip()
             if lan_ip:
-                print(f"Cue (局域网) -> http://{lan_ip}:{args.port}", flush=True)
+                print(f"X_Cue (局域网) -> http://{lan_ip}:{args.port}", flush=True)
             elif is_container_env():
                 print(
-                    f"Cue (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:{args.port}（请勿使用 172.17/18 等容器内部 IP）",
+                    f"X_Cue (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:{args.port}（请勿使用 172.17/18 等容器内部 IP）",
                     flush=True,
                 )
         else:
-            print(f"Cue -> http://{args.host}:{args.port}", flush=True)
+            print(f"X_Cue -> http://{args.host}:{args.port}", flush=True)
         print("本地模式，无需登录", flush=True)
         try:
             uvicorn.run(
@@ -225,6 +225,15 @@ def main():
                             "config": {"url": bundle["url"], "token": bundle["token"]},
                         },
                     )
+                elif args.action == "add" and args.kind == "xunlei":
+                    result = request(
+                        "/connections",
+                        {
+                            "name": args.name,
+                            "kind": "xunlei",
+                            "config": {"url": args.endpoint},
+                        },
+                    )
                 elif args.action == "add":
                     if args.token_file:
                         try:
@@ -290,5 +299,5 @@ def main():
         print("操作失败：当前终端无法交互输入令牌，请改用 --token-file 或 --no-token。", file=sys.stderr)
         raise SystemExit(1) from None
     except (OSError, httpx.HTTPError):
-        print("操作失败：无法连接本地服务，请确认 Cue 已启动并检查参数。可用 --help 查看命令。", file=sys.stderr)
+        print("操作失败：无法连接本地服务，请确认 X_Cue 已启动并检查参数。可用 --help 查看命令。", file=sys.stderr)
         raise SystemExit(1) from None

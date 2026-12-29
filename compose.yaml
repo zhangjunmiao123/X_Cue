@@ -1,7 +1,8 @@
 services:
-  cinebridge:
+  x-cue:
     build: .
-    image: cinebridge:local
+    image: x-cue:local
+    container_name: x-cue
     init: true
     restart: unless-stopped
     ports:
@@ -12,7 +13,7 @@ services:
       - CUE_SOURCE_TOKEN=${CUE_SOURCE_TOKEN:-}
       - CUE_SOURCE_ROOT=${CUE_SOURCE_ROOT:-/}
     volumes:
-      - cinebridge-data:/data
+      - x-cue-data:/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     security_opt:
@@ -28,4 +29,4 @@ services:
         max-size: "20m"
         max-file: "3"
 volumes:
-  cinebridge-data:
+  x-cue-data:

@@ -257,13 +257,6 @@
     { re: /sintel/i, poster: "/static/posters/sintel.jpg", paletteKey: "sintel" },
   ];
 
-  const QR_CHANNEL_OPTIONS = [
-    { value: "alipaymini", label: "支付宝小程序通道（推荐 · 不挤占 NAS 登录）" },
-    { value: "wechatmini", label: "微信小程序通道（不挤占网页与电视端）" },
-    { value: "tv", label: "电视端通道" },
-    { value: "qandroid", label: "移动端通道" },
-    { value: "web", label: "网页端通道" },
-  ];
 
   const copyFeedbackTimers = new WeakMap();
 
@@ -320,16 +313,8 @@
     sheetTab: "watchlist",
     sheetFilter: "",
     pendingSheetRefresh: false,
-    setupMode: "115",
-    settingsMode: "115",
-    qrApp: "alipaymini",
-    qr: null,
-    qrScope: "",
-    qrTimer: null,
-    qrPolling: false,
-    qrSessionId: 0,
-    folderBrowser: null,
-    folderReqSeq: 0,
+    setupMode: "xunlei",
+    settingsMode: "xunlei",
     loadStateSeq: 0,
     lastFingerprint: "",
     toastTimer: null,
@@ -1363,22 +1348,22 @@
   }
 
   function buildFeaturedDeck() {
-    const is115Mode = state.data?.mode === "115";
+    const isXunleiMode = state.data?.mode === "xunlei";
     const { byCleanTitle } = taskMaps();
     return FEATURED_FILMS.map((f) => {
-      const matchedTask = is115Mode ? byCleanTitle.get(cleanMovieTitle(f.title).toLowerCase()) : null;
+      const matchedTask = isXunleiMode ? byCleanTitle.get(cleanMovieTitle(f.title).toLowerCase()) : null;
       let statusTone = "";
       let metaText = `${f.year} · ${f.spec}`;
-      if (is115Mode && matchedTask?.status === "completed") {
+      if (isXunleiMode && matchedTask?.status === "completed") {
         statusTone = "ok";
-        metaText = `${f.year} · 已入库 115`;
+        metaText = `${f.year} · 已入库迅雷`;
       } else if (
-        is115Mode &&
+        isXunleiMode &&
         matchedTask &&
         ["queued", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
       ) {
         statusTone = "blue";
-        metaText = `${f.year} · 正在存 115`;
+        metaText = `${f.year} · 正在存迅雷`;
       }
       return {
         key: f.key,
@@ -1396,7 +1381,7 @@
   function buildMineDeck() {
     const d = state.data;
     if (!d) return [];
-    const is115Mode = d.mode === "115";
+    const isXunleiMode = d.mode === "xunlei";
     const items = [];
     const seenTitles = new Set();
     const wlByCleanTitle = new Map();
@@ -1406,7 +1391,7 @@
       if (ck && !wlByCleanTitle.has(ck)) wlByCleanTitle.set(ck, w);
     }
 
-    if (is115Mode) {
+    if (isXunleiMode) {
       const bestTaskByClean = new Map();
       const orderedKeys = [];
       for (const t of d.tasks || []) {
@@ -1432,14 +1417,14 @@
           matchedWl?.poster || localMatch?.poster || makeFallbackPoster(clean, t.year || matchedWl?.year);
 
         let statusTone = "ok";
-        let statusMeta = "已入库 115";
+        let statusMeta = "已入库迅雷";
         if (t.status === "downloading") {
           const pct = Math.round(t.progress || 0);
           statusTone = "blue";
           statusMeta = `正在入库 ${pct}%`;
         } else if (["queued", "submitting", "submitted", "downloaded"].includes(t.status)) {
           statusTone = "blue";
-          statusMeta = "正在入库 115";
+          statusMeta = "正在入库迅雷";
         } else if (t.status === "failed") {
           statusTone = "";
           statusMeta = "入库失败";
@@ -1472,16 +1457,16 @@
       const ck = clean.toLowerCase();
       if (seenTitles.has(ck)) continue;
 
-      const linkedTask = is115Mode && w.task_id ? byId.get(w.task_id) : null;
+      const linkedTask = isXunleiMode && w.task_id ? byId.get(w.task_id) : null;
       const localMatch = matchLocalPoster(w.title);
       const poster = w.poster || localMatch?.poster || makeFallbackPoster(clean, w.year);
 
       let statusTone = "";
       let statusMeta = "既往想看";
 
-      if (is115Mode && linkedTask?.status === "completed") {
+      if (isXunleiMode && linkedTask?.status === "completed") {
         statusTone = "ok";
-        statusMeta = "已入库 115";
+        statusMeta = "已入库迅雷";
       } else if (w.status === "ready_magnet" && w.best_magnet) {
         const rTag = formatRes(w.best_resolution);
         statusTone = "ok";
@@ -1546,21 +1531,25 @@
     } else {
       modePill.hidden = false;
       modeDot.className = "status-dot";
-      if (d.mode === "115") {
-        if (d.has_115) {
+      if (d.mode === "xunlei") {
+        if (d.drive?.kind === "xunlei") {
           modeDot.classList.add("ok");
-          const acct = d.drive?.config?.account || d.drive?.name || "115";
-          modeLabel.textContent = "115 自动入库";
-          modePill.title = `${acct} · 保存到 ${d.drive?.config?.root || "/Cue影音"}`;
+          const acct = d.drive?.config?.account || d.drive?.name || "迅雷";
+          modeLabel.textContent = "迅雷自动下载";
+          modePill.title = `${acct} · 点击管理 NAS 迅雷连接`;
+        } else if (d.drive?.kind === "cd2") {
+          modeDot.classList.add("ok");
+          modeLabel.textContent = "CD2 自动下载";
+          modePill.title = "当前自动下载使用 CD2；点击设置可连接并优先使用迅雷";
         } else {
           modeDot.classList.add("warn");
-          modeLabel.textContent = "连接 115";
-          modePill.title = "点击扫码连接 115 网盘或切换纯复制磁力";
+          modeLabel.textContent = "连接迅雷";
+          modePill.title = "点击连接 NAS 迅雷或切换纯复制磁力";
         }
       } else {
         modeDot.classList.add("blue");
         modeLabel.textContent = "纯复制磁力";
-        modePill.title = "当前为纯复制磁力模式 · 点击可连接 115 网盘";
+        modePill.title = "当前为纯复制磁力模式 · 点击可连接 NAS 迅雷";
       }
     }
 
@@ -1569,7 +1558,7 @@
     );
     const issueTasks = (d.tasks || []).filter((t) => t.status === "failed" || t.status === "needs_review");
     const tasksDot = $(".status-dot", tasksPill);
-    if (d.mode === "115" && !d.demo_mode && (runningTasks.length > 0 || issueTasks.length > 0)) {
+    if (d.mode === "xunlei" && !d.demo_mode && (runningTasks.length > 0 || issueTasks.length > 0)) {
       tasksPill.hidden = false;
       if (runningTasks.length > 0) {
         if (tasksDot) tasksDot.className = "status-dot blue";
@@ -1583,7 +1572,7 @@
     }
 
     if (d.demo_mode) {
-      syncDoubanTopBtn.textContent = "绑定豆瓣 / 115";
+      syncDoubanTopBtn.textContent = "绑定豆瓣 / 连接迅雷";
       syncDoubanTopBtn.title = "一行命令部署到你的电脑或飞牛 NAS 即可绑定私人账号";
     } else if (d.douban) {
       const disp = doubanDisplayName(d.douban);
@@ -1603,9 +1592,9 @@
     }
 
     if (openSheetLabel && openSheetBtn) {
-      if (d.mode === "115") {
+      if (d.mode === "xunlei") {
         openSheetLabel.textContent = "列表 / 任务";
-        openSheetBtn.title = "查看豆瓣想看列表与 115 入库任务";
+        openSheetBtn.title = "查看豆瓣想看列表与迅雷下载任务";
       } else {
         openSheetLabel.textContent = "列表";
         openSheetBtn.title = "查看想看片单列表";
@@ -1625,17 +1614,17 @@
     if (activeDeckKey() === "mine") {
       const wl = d.watchlist || [];
       const wlCount = wl.length;
-      if (d.mode === "115") {
+      if (d.mode === "xunlei") {
         const completedCount = (d.tasks || []).filter((t) => t.status === "completed").length;
         if (d.douban) {
-          return `${doubanDisplayName(d.douban)} 的豆瓣想看 ${wlCount} 部 · 已入 115 网盘 ${completedCount} 部`;
+          return `${doubanDisplayName(d.douban)} 的豆瓣想看 ${wlCount} 部 · 迅雷已下载 ${completedCount} 部`;
         }
         if (completedCount > 0) {
-          return `我的片库 · 已入 115 网盘 ${completedCount} 部`;
+          return `我的片库 · 迅雷已下载 ${completedCount} 部`;
         }
         return "绑定豆瓣或存入影片后，你的私人海报墙会自动呈现在这里";
       }
-      // 纯复制磁力模式：绝不显示任何 "115 网盘 0 部" 字样
+      // 纯复制磁力模式：不显示任务完成数量。
       if (d.douban) {
         const readyCount = wl.filter((w) => w.status === "ready_magnet" && w.best_magnet).length;
         const waitingCount = wl.filter((w) => w.status === "waiting").length;
@@ -1649,10 +1638,10 @@
       }
       return "绑定豆瓣账号后，你在豆瓣点「想看」的电影会自动呈现在这里";
     }
-    if (d.mode === "115") {
-      return d.has_115
-        ? "在豆瓣点一下「想看」，自动收 4K / 1080P 高清片存入 115 网盘"
-        : "点海报即刻搜 4K 高清片；连接 115 后可全自动离线入库";
+    if (d.mode === "xunlei") {
+      return d.has_xunlei
+        ? "在豆瓣点一下「想看」，自动收 4K / 1080P 高清片并交给 NAS 迅雷下载"
+        : "点海报即刻搜 4K 高清片；连接迅雷后可全自动下载";
     }
     return "点任意海报即刻搜 4K / 1080P 高清片源，一键复制磁力链";
   }
@@ -2090,7 +2079,7 @@
       return `
         <div class="mine-empty-stage">
           <h2 class="mine-empty-title">在你的设备上开启私人片单与自动入库</h2>
-          <p class="mine-empty-desc">当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可扫码绑定 115 与豆瓣「想看」24 小时自动入库，登录态 100% 保存在你本地。</p>
+          <p class="mine-empty-desc">当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可连接 NAS 迅雷与豆瓣「想看」24 小时自动入库，登录态 100% 保存在你本地。</p>
           <div class="mine-empty-actions">
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
             <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 4K 精选</button>
@@ -2141,7 +2130,7 @@
     contentEl.innerHTML = `
       <div class="home-canvas">
         <header class="hero-header">
-          <h1 class="hero-title">想看电影？Cue 一下就好</h1>
+          <h1 class="hero-title">想看电影？X_Cue 一下就好</h1>
           <p class="hero-sub" id="hero-sub">${esc(computeHeroSubtitle())}</p>
           ${noticeHtml}
         </header>
@@ -2392,7 +2381,7 @@
     if (
       activeFilter &&
       state.drawerMode === "sheet" &&
-      (state.data?.mode !== "115" || state.sheetTab !== "tasks") &&
+      (state.data?.mode !== "xunlei" || state.sheetTab !== "tasks") &&
       state.data?.douban &&
       !state.data?.demo_mode
     ) {
@@ -2569,7 +2558,8 @@
     }
 
     const mode = state.data?.mode || "magnet";
-    const has115 = Boolean(state.data?.has_115);
+    const drive = state.data?.drive;
+    const activeDriveLabel = drive?.kind === "cd2" ? "CD2" : "迅雷";
     const { deduped, filtered } = getProcessedSearchItems();
     const { byId: tasksById, byHash: tasksByHash } = taskMaps();
 
@@ -2608,24 +2598,24 @@
         const copyBtnLabel = isWaitingCopy ? (knownMag ? "点此复制" : "获取中…") : "复制磁力";
         const copyBtnDisabled = isWaitingCopy && !knownMag ? " disabled" : "";
 
-        if (mode === "115") {
+        if (mode === "xunlei") {
           if (matchedTask && matchedTask.status === "completed") {
-            primaryBtn = `<span class="badge ok">已入库 115</span>`;
+            primaryBtn = `<span class="badge ok">已入库${esc(activeDriveLabel)}</span>`;
           } else if (
             matchedTask &&
             ["queued", "submitting", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
           ) {
             const pct = matchedTask.status === "downloading" ? ` ${Math.round(matchedTask.progress || 0)}%` : "";
-            primaryBtn = `<span class="badge blue num">正在存 115${pct}</span>`;
-          } else if (has115) {
-            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-115" data-rid="${esc(it.id)}">存 115</button>`;
+            primaryBtn = `<span class="badge blue num">正在存${esc(activeDriveLabel)}${pct}</span>`;
+          } else if (drive?.id) {
+            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-drive" data-rid="${esc(it.id)}" data-downloader="${esc(drive.id)}">存${esc(activeDriveLabel)}</button>`;
           } else {
-            primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-115-bind">连接 115</button>`;
+            primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-xunlei-bind">连接迅雷</button>`;
           }
           secondaryBtn = `<button type="button" class="text-link muted${copyBtnCls}" data-action="copy-magnet" data-rid="${esc(it.id)}" data-orig-label="复制磁力"${magAttr}${copyBtnDisabled}>${copyBtnLabel}</button>`;
         } else {
           primaryBtn = `<button type="button" class="primary btn-sm${copyBtnCls}" data-action="copy-magnet" data-rid="${esc(it.id)}" data-orig-label="复制磁力"${magAttr}${copyBtnDisabled}>${copyBtnLabel}</button>`;
-          secondaryBtn = `<button type="button" class="text-link" data-action="open-magnet" data-rid="${esc(it.id)}"${magAttr}>下载器打开 ›</button>`;
+          secondaryBtn = `<button type="button" class="text-link" data-action="xunlei-download" data-rid="${esc(it.id)}"${magAttr}>迅雷下载 ›</button>`;
         }
 
         const displayTitle = formatSearchDisplayTitle(it);
@@ -2685,7 +2675,7 @@
     if (!d) return "";
     const wl = d.watchlist || [];
     const sub = d.douban;
-    const is115Mode = d.mode === "115";
+    const isXunleiMode = d.mode === "xunlei";
     const kw = state.sheetFilter.trim().toLowerCase();
     const filteredWl = kw
       ? wl.filter(
@@ -2704,18 +2694,18 @@
       .map((w) => {
         const clean = cleanMovieTitle(w.title);
         const linked =
-          is115Mode && ((w.task_id && byId.get(w.task_id)) || byCleanTitle.get(clean.toLowerCase()));
+          isXunleiMode && ((w.task_id && byId.get(w.task_id)) || byCleanTitle.get(clean.toLowerCase()));
 
         let badge = `<span class="badge">既往想看</span>`;
         let watchBtn = "";
-        let extraBtn = `<button type="button" class="primary btn-sm" data-action="quick-search" data-title="${esc(clean)}">Cue 搜片</button>`;
+        let extraBtn = `<button type="button" class="primary btn-sm" data-action="quick-search" data-title="${esc(clean)}">X_Cue 搜片</button>`;
 
-        if (is115Mode && linked) {
+        if (isXunleiMode && linked) {
           if (linked.status === "completed") {
-            badge = `<span class="badge ok">已入库 115</span>`;
+            badge = `<span class="badge ok">已入库迅雷</span>`;
             extraBtn = `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`;
           } else if (["queued", "submitting", "submitted", "downloading", "downloaded"].includes(linked.status)) {
-            badge = `<span class="badge blue">正在存 115</span>`;
+            badge = `<span class="badge blue">正在存迅雷</span>`;
             extraBtn = "";
           }
         } else if (w.status === "ready_magnet" && w.best_magnet) {
@@ -2751,13 +2741,13 @@
   function renderSheetDrawerHtml(animateRows = false) {
     const d = state.data;
     if (!d) return "";
-    const is115Mode = d.mode === "115";
+    const isXunleiMode = d.mode === "xunlei";
     const wl = d.watchlist || [];
     const tasks = (d.tasks || []).filter((t) => t.status !== "cancelled");
-    if (!is115Mode && state.sheetTab === "tasks") {
+    if (!isXunleiMode && state.sheetTab === "tasks") {
       state.sheetTab = "watchlist";
     }
-    const isWl = !is115Mode || state.sheetTab !== "tasks";
+    const isWl = !isXunleiMode || state.sheetTab !== "tasks";
     const sub = d.douban;
 
     let bodyHtml = "";
@@ -2765,7 +2755,7 @@
       if (d.demo_mode) {
         bodyHtml = `
           <div class="empty-row">
-            <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与 115 网盘全自动入库。</span>
+            <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与 迅雷自动下载入库。</span>
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
           </div>
         `;
@@ -2815,7 +2805,7 @@
           let subInfoHtml = `<span>${esc(t.folder || t.message || "")}</span>`;
 
           if (t.status === "completed") {
-            badge = `<span class="badge ok">已入库 115</span>`;
+            badge = `<span class="badge ok">已入库迅雷</span>`;
             actions = `
               <button type="button" class="text-link muted" data-action="focus-on-stage" data-key="task-${esc(t.id)}" data-clean="${esc(cleanMovieTitle(t.title).toLowerCase())}">舞台定位</button>
               <button type="button" class="text-link muted" data-action="task-delete" data-tid="${esc(t.id)}">移除记录</button>
@@ -2829,8 +2819,8 @@
             subInfoHtml = `<span>${esc(t.message || t.folder || "")}</span>`;
           } else if (t.status === "failed") {
             badge = `<span class="badge danger">失败</span>`;
-            // 优先醒目展示真实 115 错误原因，不再被 t.folder 短路吞掉
-            subInfoHtml = `<span class="task-err-text">${esc(t.message || "提交失败，请检查 115 登录态或离线配额")}</span>`;
+            // 优先醒目展示真实迅雷错误原因，不再被 t.folder 短路吞掉
+            subInfoHtml = `<span class="task-err-text">${esc(t.message || "提交失败，请检查迅雷登录态、配额或连接地址")}</span>`;
             actions = `
               <button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(t.id)}">重试</button>
               <button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>
@@ -2859,15 +2849,15 @@
 
       bodyHtml = taskRows
         ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${taskRows}</ul>`
-        : `<div class="empty-row">暂无 115 入库记录，搜到影片点“存 115”后会出现在这里。</div>`;
+        : `<div class="empty-row">暂无迅雷下载记录；搜到影片点“存迅雷”后会出现在这里。</div>`;
     }
 
-    const headerTitle = is115Mode ? "我的片单与入库" : "我的想看片单";
-    const tabsHtml = is115Mode
+    const headerTitle = isXunleiMode ? "我的片单与入库" : "我的想看片单";
+    const tabsHtml = isXunleiMode
       ? `
         <div class="segmented compact" role="tablist">
           <button type="button" class="${isWl ? "active" : ""}" data-action="sheet-tab" data-tab="watchlist">豆瓣想看 (${wl.length})</button>
-          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">115 入库 (${tasks.length})</button>
+          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">迅雷下载 (${tasks.length})</button>
         </div>
       `
       : `<span class="drawer-sub num">${sub ? `共 ${wl.length} 部` : ""}</span>`;
@@ -2891,257 +2881,8 @@
 
   function openSheetDrawer(tab = "watchlist") {
     state.returnToSheet = null;
-    state.sheetTab = state.data?.mode === "115" ? tab : "watchlist";
+    state.sheetTab = state.data?.mode === "xunlei" ? tab : "watchlist";
     openDrawerWithMode("sheet", renderSheetDrawerHtml(true), { historyDepth: 1 });
-  }
-
-  /* ---------- 115 多通道扫码登录与目录浏览器 ---------- */
-
-  function isQrScopeMounted(scope) {
-    return scope === "settings" ? Boolean(dialogEl && dialogEl.open && !state.dialogClosing) : state.view === "setup";
-  }
-
-  function stopQrPoll() {
-    state.qrSessionId += 1;
-    if (state.qrTimer) {
-      clearTimeout(state.qrTimer);
-      state.qrTimer = null;
-    }
-    state.qrPolling = false;
-  }
-
-  async function startQrLogin(scope, appChannel = state.qrApp) {
-    stopQrPoll();
-    state.qrApp = appChannel || "alipaymini";
-    const sessionId = state.qrSessionId;
-    state.qrScope = scope;
-    state.qr = { loading: true, app: state.qrApp, statusText: "正在获取 115 登录二维码..." };
-    refreshQrSlot();
-    try {
-      const tok = await api("/api/115/qr/start", { method: "POST", body: { app: state.qrApp } });
-      if (sessionId !== state.qrSessionId || !isQrScopeMounted(scope)) return;
-      state.qr = {
-        ...tok,
-        loading: false,
-        done: false,
-        expired: false,
-        statusText: "打开手机 115 App 扫一扫",
-      };
-      refreshQrSlot();
-      scheduleQrPoll(sessionId);
-    } catch (err) {
-      if (sessionId !== state.qrSessionId || !isQrScopeMounted(scope)) return;
-      state.qr = { error: sanitizeUserErrorMessage(err, "无法获取二维码，请检查网络连接") };
-      refreshQrSlot();
-    }
-  }
-
-  function scheduleQrPoll(sessionId) {
-    if (state.qrTimer) {
-      clearTimeout(state.qrTimer);
-      state.qrTimer = null;
-    }
-    if (sessionId !== state.qrSessionId || !isQrScopeMounted(state.qrScope)) return;
-    if (!state.qr || state.qr.done || state.qr.expired || state.qr.error) return;
-    state.qrTimer = setTimeout(() => pollQrOnce(sessionId), 1800);
-  }
-
-  async function pollQrOnce(sessionId) {
-    const scope = state.qrScope;
-    if (sessionId !== state.qrSessionId || !isQrScopeMounted(scope)) {
-      stopQrPoll();
-      return;
-    }
-    if (!state.qr || state.qr.done || state.qr.expired || state.qrPolling) return;
-    state.qrPolling = true;
-    const currentUid = state.qr.uid;
-    const rootInput = $("#qr-root-input") || $("#settings-root-input") || $("#setup-root-input");
-    const rootVal = (rootInput && rootInput.value.trim()) || state.data?.drive?.config?.root || "/Cue影音";
-    try {
-      const res = await api("/api/115/qr/poll", {
-        method: "POST",
-        body: {
-          uid: state.qr.uid,
-          time: state.qr.time,
-          sign: state.qr.sign,
-          app: state.qr.app,
-          root: rootVal,
-        },
-      });
-      if (sessionId !== state.qrSessionId || !state.qr || state.qr.uid !== currentUid) {
-        state.qrPolling = false;
-        return;
-      }
-      if (res.state === "confirmed") {
-        stopQrPoll();
-        state.qr = { done: true, account: res.account, statusText: `已连上 115（${res.account}）` };
-        await loadState({ silent: true });
-        state.settingsMode = state.data?.mode || "115";
-        refreshLiveSurfaces();
-        showToast(`已绑定 115（${res.account}）`);
-        if (scope === "settings") {
-          if (dialogEl.open && !state.dialogClosing) {
-            renderSettingsDialog({ preserveDrafts: true });
-          }
-        } else if (state.view === "setup") {
-          renderSetupView({ animate: false, preserveDrafts: true });
-        }
-        return;
-      }
-      if (res.state === "expired" || res.state === "cancelled") {
-        stopQrPoll();
-        state.qr.expired = true;
-        state.qr.statusText = res.message || "二维码已过期，请点击刷新";
-        refreshQrSlot();
-        return;
-      }
-      state.qr.statusText = res.message || "等待手机确认";
-      refreshQrSlot();
-      state.qrPolling = false;
-      scheduleQrPoll(sessionId);
-    } catch (err) {
-      state.qrPolling = false;
-      if (sessionId !== state.qrSessionId || !state.qr || state.qr.uid !== currentUid) return;
-      // 仅后端明确返回 4xx 业务错误才终止二维码；Safari "Load failed" / Chrome "Failed to fetch" / Firefox "NetworkError" 等一切网络闪断均保持轮询
-      if (err?.isHttpError && err.status >= 400 && err.status < 500) {
-        stopQrPoll();
-        state.qr.expired = true;
-        state.qr.statusText = sanitizeUserErrorMessage(err, "二维码已失效，请点击刷新");
-        refreshQrSlot();
-        return;
-      }
-      state.qr.statusText = "网络波动，继续等待扫码...";
-      refreshQrSlot();
-      scheduleQrPoll(sessionId);
-    }
-  }
-
-  function renderQrBlockHtml() {
-    const q = state.qr;
-    if (!q) return "";
-    if (q.loading) return `<div class="help">${esc(q.statusText)}</div>`;
-    if (q.error) {
-      return `
-        <div class="help error">${esc(q.error)}</div>
-        <div class="btn-row">
-          <button type="button" class="secondary btn-sm" data-action="qr-retry">重试获取二维码</button>
-        </div>
-      `;
-    }
-    if (q.done) return `<div class="help ok">${esc(q.statusText)}</div>`;
-
-    const channelOpts = QR_CHANNEL_OPTIONS.map(
-      (opt) => `<option value="${esc(opt.value)}" ${state.qrApp === opt.value ? "selected" : ""}>${esc(opt.label)}</option>`
-    ).join("");
-
-    const expiredOverlay = q.expired
-      ? `
-        <button type="button" class="qr-expired-mask" data-action="qr-retry" aria-label="点击刷新二维码">
-          <span class="qr-expired-title">二维码已失效</span>
-          <span class="qr-expired-btn">点击刷新二维码</span>
-        </button>
-      `
-      : "";
-
-    return `
-      <div class="qr-panel">
-        <div class="qr-frame">
-          <img class="qr-img" src="${esc(q.image_url)}" alt="115 登录二维码" loading="lazy" decoding="async" />
-          ${expiredOverlay}
-        </div>
-        <div class="qr-info">
-          <div class="qr-status">${esc(q.statusText)}</div>
-          <div class="qr-channel-row">
-            <select id="qr-channel-select" class="select qr-channel-select" aria-label="115 登录通道">
-              ${channelOpts}
-            </select>
-          </div>
-          <div class="qr-hint">统一使用手机 115 App 扫一扫确认即可；默认小程序通道不会顶掉 NAS 上的网页或电视端会话。</div>
-          <div class="btn-row">
-            <button type="button" class="ghost btn-sm" data-action="qr-retry">刷新二维码</button>
-            <button type="button" class="text-link muted" data-action="qr-cancel">收起</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  function refreshQrSlot() {
-    const slot = $("#qr-slot");
-    if (slot) slot.innerHTML = renderQrBlockHtml();
-  }
-
-  async function openFolderBrowser(scope, path = "/") {
-    const reqSeq = ++state.folderReqSeq;
-    state.folderBrowser = { scope, path, folders: [], loading: true, error: "" };
-    refreshFolderSlot();
-    try {
-      const res = await api(`/api/115/folders?path=${encodeURIComponent(path)}`);
-      if (reqSeq !== state.folderReqSeq) return;
-      state.folderBrowser = {
-        scope,
-        path: res.path || "/",
-        folders: res.folders || [],
-        loading: false,
-        error: "",
-      };
-    } catch (err) {
-      if (reqSeq !== state.folderReqSeq) return;
-      state.folderBrowser = {
-        scope,
-        path,
-        folders: [],
-        loading: false,
-        error: sanitizeUserErrorMessage(err, "无法读取目录，请检查网络连接"),
-      };
-    }
-    refreshFolderSlot();
-  }
-
-  function parentPath(p) {
-    const clean = (p || "/").replace(/\/+$/, "");
-    if (!clean || clean === "/") return "";
-    const idx = clean.lastIndexOf("/");
-    return idx <= 0 ? "/" : clean.slice(0, idx);
-  }
-
-  function renderFolderBrowserHtml() {
-    const fb = state.folderBrowser;
-    if (!fb) return "";
-    if (fb.loading) return `<div class="folder-picker"><div class="help">正在读取 115 目录...</div></div>`;
-    if (fb.error) return `<div class="folder-picker"><div class="help error">${esc(fb.error)}</div></div>`;
-    const up = parentPath(fb.path);
-    const items = fb.folders
-      .map(
-        (f) => `
-        <li class="folder-item">
-          <button type="button" class="folder-name-btn" data-action="folder-enter" data-path="${esc(f.path)}">${esc(f.name)} ›</button>
-          <button type="button" class="text-link" data-action="folder-pick" data-path="${esc(f.path)}">选这里</button>
-        </li>`
-      )
-      .join("");
-    return `
-      <div class="folder-picker">
-        <div class="connected-bar">
-          <span class="help">当前目录：${esc(fb.path)}</span>
-          <div>
-            ${up ? `<button type="button" class="text-link" data-action="folder-enter" data-path="${esc(up)}">上一级</button>` : ""}
-            <button type="button" class="text-link" data-action="folder-pick" data-path="${esc(fb.path)}">选当前目录</button>
-            <button type="button" class="text-link muted" data-action="folder-close">关闭</button>
-          </div>
-        </div>
-        ${
-          items
-            ? `<ul class="folder-list">${items}</ul>`
-            : `<div class="help">此目录下暂无子文件夹，可点击“选当前目录”即刻保存，或在输入框填新路径后点保存自动创建。</div>`
-        }
-      </div>
-    `;
-  }
-
-  function refreshFolderSlot() {
-    const slot = $("#folder-slot");
-    if (slot) slot.innerHTML = renderFolderBrowserHtml();
   }
 
   /* ---------- 两步极简引导视图（仅当 URL 显式 #setup 或从高级设置进入） ---------- */
@@ -3156,48 +2897,44 @@
     const prevDoubanDraft = preserveDrafts ? $("#setup-douban-input")?.value : undefined;
     const doubanVal = prevDoubanDraft !== undefined ? prevDoubanDraft : d.douban ? d.douban.user_id : "";
     const drive = d.drive;
-    const rootVal = drive?.config?.root || "/Cue影音";
-    const is115 = state.setupMode === "115";
+    const xunleiConn = (d.connections || []).find((c) => c.kind === "xunlei");
+    const xunleiUrl = xunleiConn?.config?.url || "http://127.0.0.1:23754";
+    const isXunlei = state.setupMode === "xunlei";
 
-    const driveBlock = is115
-      ? drive
-        ? `
-          <div class="connected-bar">
-            <div class="connected-title">
-              <span class="status-dot ok" aria-hidden="true"></span>
-              <span>已连接 ${esc(drive.config?.account || drive.name)}</span>
-            </div>
-            <div class="row-actions">
-              <button type="button" class="text-link" data-action="qr-start" data-scope="setup">重新扫码</button>
-              ${drive.kind === "p115" ? `<button type="button" class="text-link danger" data-action="unbind-115">解绑 115</button>` : ""}
-            </div>
-          </div>
-          <div class="stack">
-            <label class="field-label" for="setup-root-input">影片保存到 115 的哪个目录（飞牛影视或 Infuse 直接挂该目录）</label>
-            <div class="input-row">
-              <input id="setup-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" />
-              <button type="button" class="ghost btn-sm" data-action="folder-browse" data-scope="setup">选择目录</button>
-            </div>
-          </div>
-          <div id="folder-slot">${state.folderBrowser?.scope === "setup" ? renderFolderBrowserHtml() : ""}</div>
-          <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
-        `
-        : `
-          <div class="step-desc">手机打开 115 App 扫一下码，自动把找到的 4K / 1080P 影片存进网盘目录，飞牛影视或 Infuse 就能直接看。</div>
-          <div class="input-row">
-            <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="默认保存目录：/Cue影音" aria-label="115 保存目录" />
-            <button type="button" class="primary" data-action="qr-start" data-scope="setup">扫码绑定 115</button>
-          </div>
-          <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
-        `
-      : `
-          <div class="step-desc">不需要 115 也不需要 NAS。搜片和豆瓣追更都会自动整理好高清磁力链，点一下直接复制或唤起本机下载器。</div>
-        `;
+    const xunleiBlock = `
+      <div class="step-desc">在飞牛 NAS 的官方迅雷应用里登录，再填写它的本机地址。X_Cue 使用官方客户端自己的登录态，不保存临时令牌，也不绕过迅雷账号的配额和会员限制。</div>
+      ${
+        drive?.kind === "xunlei"
+          ? `<div class="connected-bar">
+              <div class="connected-title">
+                <span class="status-dot ok" aria-hidden="true"></span>
+                <span>已连接迅雷 · ${esc(drive.config?.account || drive.name)}</span>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="text-link" data-action="test-conn" data-cid="${esc(drive.id)}">测试连接</button>
+                <button type="button" class="text-link" data-action="xunlei-unbind">断开迅雷</button>
+              </div>
+            </div>`
+          : drive?.kind === "cd2"
+            ? `<p class="help">当前自动下载使用 CD2 连接；连接官方迅雷后，X_Cue 会优先使用迅雷。</p>`
+            : ""
+      }
+      <div class="stack">
+        <label class="field-label" for="setup-xunlei-url-input">官方迅雷客户端地址</label>
+        <div class="input-row">
+          <input id="setup-xunlei-url-input" class="input" type="text" value="${esc(xunleiUrl)}" placeholder="http://127.0.0.1:23754" />
+          <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="setup">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
+        </div>
+      </div>
+      <p class="help">fnOS 默认地址通常为 http://127.0.0.1:23754；X_Cue 容器需使用 host 网络。迅雷下载目录在官方迅雷客户端内设置。</p>
+    `;
+
+    const magnetBlock = `<div class="step-desc">不需要迅雷或 CD2。搜片和豆瓣追更都会整理好高清磁力链，点一下复制；连接 NAS 迅雷后也可以用“迅雷下载”一键提交。</div>`;
 
     contentEl.innerHTML = `
       <div class="setup-shell">
         <div class="setup-head">
-          <h1>想看电影？Cue 一下就好</h1>
+          <h1>想看电影？X_Cue 一下就好</h1>
           <p>最多配两步，在豆瓣点一下「想看」就能自动收高清片。</p>
         </div>
 
@@ -3214,19 +2951,19 @@
         <section class="step-block">
           <div class="step-kicker">第 2 步</div>
           <h2 class="step-title">片子找到后放哪里</h2>
-          <p class="step-desc">有 115 网盘走全自动入库；没有网盘就走纯复制磁力模式，界面清爽无多余提示。</p>
+          <p class="step-desc">有 NAS 迅雷就走全自动下载；没有也可以只用纯复制磁力，界面清爽无多余提示。</p>
           <div class="segmented" role="tablist" aria-label="保存方式">
-            <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="setup-mode" data-mode="115">115 网盘全自动</button>
-            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="setup-mode" data-mode="magnet">纯复制磁力</button>
+            <button type="button" role="tab" aria-selected="${isXunlei}" class="${isXunlei ? "active" : ""}" data-action="setup-mode" data-mode="xunlei">迅雷自动下载</button>
+            <button type="button" role="tab" aria-selected="${!isXunlei}" class="${!isXunlei ? "active" : ""}" data-action="setup-mode" data-mode="magnet">纯复制磁力</button>
           </div>
-          <div class="mode-panel">${driveBlock}</div>
+          <div class="mode-panel">${isXunlei ? xunleiBlock : magnetBlock}</div>
         </section>
 
         <div class="setup-footer">
           <button type="button" class="text-link muted" data-action="setup-skip">返回海报舞台 ›</button>
-          <button type="button" class="primary" id="setup-finish-btn" data-action="setup-finish">${is115 ? (drive ? "完成并进入 Cue" : "扫码后点击完成") : "进入 Cue"}</button>
+          <button type="button" class="primary" id="setup-finish-btn" data-action="setup-finish">${isXunlei ? (drive ? "完成并进入 X_Cue" : "连接迅雷后点击完成") : "进入 X_Cue"}</button>
         </div>
-        <p class="help" style="margin:14px 4px 0;opacity:0.65;font-size:12px;line-height:1.55;text-align:center;">免责声明：Cue 仅为开源本地媒体库自动化管理工具，不存储或传播任何音视频文件，仅供个人技术学习与管理合法享有版权的内容，请支持正版。</p>
+        <p class="help" style="margin:14px 4px 0;opacity:0.65;font-size:12px;line-height:1.55;text-align:center;">免责声明：X_Cue 是基于 Cue 的开源本地媒体库自动化管理工具，不存储或传播任何音视频文件，仅供个人技术学习与管理合法享有版权的内容，请支持正版。</p>
       </div>
     `;
 
@@ -3322,10 +3059,6 @@
       dialogEl.classList.remove("closing");
     }
     state.dialogClosing = false;
-    stopQrPoll();
-    state.qr = null;
-    state.folderReqSeq += 1;
-    state.folderBrowser = null;
     state.settingsMode = state.data?.mode || "magnet";
     if (!state.data.demo_mode && !state.cachedDiagText) {
       refreshDiagnosticsSnapshot();
@@ -3346,10 +3079,6 @@
   }
 
   function closeDialog({ fromPopstate = false } = {}) {
-    stopQrPoll();
-    state.qr = null;
-    state.folderReqSeq += 1;
-    state.folderBrowser = null;
     if (!dialogEl.open || state.dialogClosing) return;
     state.dialogClosing = true;
     if (!fromPopstate) {
@@ -3375,22 +3104,12 @@
     }, 270);
   }
 
-  const DEMO_CMD_MAC = "curl -fsSL https://cue.mukicheung.com/install.sh | bash";
-  const DEMO_CMD_WIN = "irm https://cue.mukicheung.com/install.ps1 | iex";
-  const DEMO_CMD_FNOS = `services:
-  cue:
-    image: cue.mukicheung.com/mukicheung/cue:latest
-    container_name: cue
-    restart: unless-stopped
-    ports:
-      - "8766:8766"
-    environment:
-      - TZ=Asia/Shanghai
-    volumes:
-      - cue-data:/data
+  const DEMO_CMD_MAC = "git clone https://github.com/zhangjunmiao123/X_Cue.git && cd X_Cue && docker compose up -d --build";
+  const DEMO_CMD_WIN = "git clone https://github.com/zhangjunmiao123/X_Cue.git; cd X_Cue; docker compose up -d --build";
+const DEMO_CMD_FNOS = `git clone https://github.com/zhangjunmiao123/X_Cue.git
+cd X_Cue
+docker compose -f docker-compose.fnos.yml up -d --build`;
 
-volumes:
-  cue-data:`;
 
   function renderSettingsDialog({ openAdvanced = false, preserveDrafts = false } = {}) {
     const d = state.data;
@@ -3399,17 +3118,17 @@ volumes:
     if (d.demo_mode) {
       dialogContent.innerHTML = `
         <div class="dialog-head">
-          <h2 class="dialog-title" id="dialog-title">将 Cue 部署到你的设备</h2>
+          <h2 class="dialog-title" id="dialog-title">将 X_Cue 部署到你的设备</h2>
           <button type="button" class="icon-close" data-action="close-dialog" aria-label="关闭">×</button>
         </div>
         <div class="dialog-body">
           <section class="setting-group" style="padding-bottom:12px;">
-            <p class="step-desc" style="margin:0;">公开体验站已开放 3D 海报舞台与 4K 搜片复制磁力。<strong>115 扫码与豆瓣 24 小时自动入库</strong>仅在你自己的设备上运行，凭据 100% 加密保存在本地。</p>
+            <p class="step-desc" style="margin:0;">公开体验站已开放 3D 海报舞台与 4K 搜片复制磁力。<strong>迅雷连接与豆瓣 24 小时自动入库</strong>仅在你自己的设备上运行，凭据 100% 加密保存在本地。</p>
           </section>
 
           <section class="setting-group" style="padding:12px 0;">
             <div class="setting-head">
-              <h3 class="setting-title">方式一 · Mac / Linux 一行启动（免装 Docker 与 Python）</h3>
+              <h3 class="setting-title">方式一 · Mac / Linux（需 Docker 与 Git）</h3>
             </div>
             <div class="input-row">
               <input class="input" type="text" readonly value="${esc(DEMO_CMD_MAC)}" aria-label="Mac 安装命令" />
@@ -3419,7 +3138,7 @@ volumes:
 
           <section class="setting-group" style="padding:12px 0;">
             <div class="setting-head">
-              <h3 class="setting-title">方式二 · Windows 一行启动（PowerShell 免配环境）</h3>
+              <h3 class="setting-title">方式二 · Windows（PowerShell + Docker + Git）</h3>
             </div>
             <div class="input-row">
               <input class="input" type="text" readonly value="${esc(DEMO_CMD_WIN)}" aria-label="Windows 安装命令" />
@@ -3429,7 +3148,7 @@ volumes:
 
           <section class="setting-group" style="padding:12px 0;">
             <div class="setting-head">
-              <h3 class="setting-title">方式三 · 飞牛 NAS（fnOS · Docker → Compose 直接粘贴启动）</h3>
+              <h3 class="setting-title">方式三 · 飞牛 NAS（fnOS · SSH 或终端中执行）</h3>
               <button type="button" class="primary btn-sm" data-action="copy-deploy-cmd" data-cmd="fnos">复制 Compose</button>
             </div>
             <pre class="code-block">${esc(DEMO_CMD_FNOS)}</pre>
@@ -3437,7 +3156,7 @@ volumes:
 
           <section class="setting-group" style="border-bottom:none;padding:10px 0 2px;">
             <div class="btn-row">
-              <a class="secondary btn-sm" href="https://github.com/Mukicheung/Cue" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">访问 GitHub 开源仓库 (Mukicheung/Cue) ›</a>
+              <a class="secondary btn-sm" href="https://github.com/zhangjunmiao123/X_Cue" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">访问 X_Cue 项目主页 ›</a>
             </div>
           </section>
         </div>
@@ -3446,60 +3165,55 @@ volumes:
     }
     const sub = d.douban;
     const drive = d.drive;
-    const is115 = state.settingsMode === "115";
-    const rootVal = drive?.config?.root || "/Cue影音";
-    const sources = (d.connections || []).filter((c) => c.kind !== "p115" && c.kind !== "cd2");
+    const xunleiConn = (d.connections || []).find((c) => c.kind === "xunlei");
+    const xunleiUrlVal = xunleiConn?.config?.url || "http://127.0.0.1:23754";
+    const isXunlei = state.settingsMode === "xunlei";
+    const sources = (d.connections || []).filter((c) => c.kind !== "xunlei" && c.kind !== "cd2");
     const cd2s = (d.connections || []).filter((c) => c.kind === "cd2");
     const baselineCount = (d.watchlist || []).filter(
       (w) => w.status === "baseline" || w.status === "needs_review"
     ).length;
 
-    const modeSection = is115
-      ? drive
-        ? `
-          <div class="mode-panel">
-            <div class="connected-bar">
-              <div class="connected-title">
-                <span class="status-dot ok" aria-hidden="true"></span>
-                <span>已连接 · ${esc(drive.config?.account || drive.name)}</span>
-              </div>
-              <div class="row-actions">
-                <button type="button" class="text-link" data-action="qr-start" data-scope="settings">换号重扫</button>
-                ${drive.kind === "p115" ? `<button type="button" class="text-link danger" data-action="unbind-115">退出 / 解绑 115</button>` : ""}
-              </div>
-            </div>
-            <div class="stack">
-              <label class="field-label" for="settings-root-input">保存目录（选目录点“选这里”会自动保存）</label>
-              <div class="input-row">
-                <input id="settings-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" />
-                <button type="button" class="ghost btn-sm" data-action="folder-browse" data-scope="settings">浏览目录</button>
-                <button type="button" class="primary btn-sm" data-action="save-folder">保存目录</button>
-              </div>
-            </div>
-            <div id="folder-slot">${state.folderBrowser?.scope === "settings" ? renderFolderBrowserHtml() : ""}</div>
-            <div id="qr-slot">${state.qrScope === "settings" ? renderQrBlockHtml() : ""}</div>
-          </div>
-        `
-        : `
-          <div class="mode-panel">
-            <p class="step-desc">扫码直连 115 网盘，搜片和豆瓣想看自动离线入库，不需要装 CloudDrive2。</p>
+    const modeSection = isXunlei
+      ? `
+        <div class="mode-panel">
+          ${
+            drive?.kind === "xunlei"
+              ? `<div class="connected-bar">
+                  <div class="connected-title">
+                    <span class="status-dot ok" aria-hidden="true"></span>
+                    <span>已连接迅雷 · ${esc(drive.config?.account || drive.name)}</span>
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" class="text-link" data-action="test-conn" data-cid="${esc(drive.id)}">测试连接</button>
+                    <button type="button" class="text-link danger" data-action="xunlei-unbind">断开迅雷</button>
+                  </div>
+                </div>`
+              : drive?.kind === "cd2"
+                ? `<p class="help">当前自动下载使用 CD2 连接；连接官方迅雷后，X_Cue 会优先使用迅雷。</p>`
+                : ""
+          }
+          <p class="step-desc">连接飞牛 NAS 上已登录的官方迅雷客户端；X_Cue 不保存临时令牌，也不会绕过迅雷账号自身的配额和会员限制。</p>
+          <div class="stack">
+            <label class="field-label" for="settings-xunlei-url-input">官方迅雷客户端地址</label>
             <div class="input-row">
-              <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" aria-label="115 保存目录" />
-              <button type="button" class="primary btn-sm" data-action="qr-start" data-scope="settings">扫码绑定 115</button>
+              <input id="settings-xunlei-url-input" class="input" type="text" value="${esc(xunleiUrlVal)}" placeholder="http://127.0.0.1:23754" />
+              <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="settings">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
             </div>
-            <div id="qr-slot">${state.qrScope === "settings" ? renderQrBlockHtml() : ""}</div>
           </div>
-        `
+          <p class="help">fnOS 默认端口通常是 23754；X_Cue 容器需使用 host 网络才能访问 127.0.0.1。下载目录请在官方迅雷客户端内设置。</p>
+        </div>
+      `
       : `
-          <div class="mode-panel">
-            <p class="step-desc">纯复制磁力模式：不依赖 115 和 NAS，搜片和豆瓣监测都只提取高清磁力链，一键复制或唤起本机下载器。</p>
-            ${
-              d.mode === "magnet"
-                ? `<button type="button" class="ghost btn-sm" disabled>当前已是此模式</button>`
-                : `<button type="button" class="primary btn-sm" data-action="apply-magnet-mode">切换为纯复制磁力</button>`
-            }
-          </div>
-        `;
+        <div class="mode-panel">
+          <p class="step-desc">纯复制磁力模式：搜片和豆瓣监测只提取高清磁力链；搜索结果的“迅雷下载”按钮仍会把磁力提交到已连接的 NAS 迅雷。</p>
+          ${
+            d.mode === "magnet"
+              ? `<button type="button" class="ghost btn-sm" disabled>当前已是此模式</button>`
+              : `<button type="button" class="primary btn-sm" data-action="apply-magnet-mode">切换为纯复制磁力</button>`
+          }
+        </div>
+      `;
 
     const sourceListHtml = sources.length
       ? sources
@@ -3549,7 +3263,7 @@ volumes:
 
     dialogContent.innerHTML = `
       <div class="dialog-head">
-        <h2 class="dialog-title" id="dialog-title">Cue 设置</h2>
+        <h2 class="dialog-title" id="dialog-title">X_Cue 设置</h2>
         <button type="button" class="icon-close" data-action="close-dialog" aria-label="关闭">×</button>
       </div>
       <div class="dialog-body">
@@ -3584,8 +3298,8 @@ volumes:
             <h3 class="setting-title">2. 影片去向</h3>
           </div>
           <div class="segmented" role="tablist" aria-label="影片去向">
-            <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="settings-mode" data-mode="115">115 网盘全自动</button>
-            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="settings-mode" data-mode="magnet">纯复制磁力</button>
+            <button type="button" role="tab" aria-selected="${isXunlei}" class="${isXunlei ? "active" : ""}" data-action="settings-mode" data-mode="xunlei">迅雷自动下载</button>
+            <button type="button" role="tab" aria-selected="${!isXunlei}" class="${!isXunlei ? "active" : ""}" data-action="settings-mode" data-mode="magnet">纯复制磁力</button>
           </div>
           ${modeSection}
         </section>
@@ -3610,7 +3324,7 @@ volumes:
           <p class="step-desc" style="margin-top:0;">在同一个 Wi-Fi 下安装快捷指令并粘贴下方接口地址（<strong>切勿填 <code>127.0.0.1</code> 或 <code>localhost</code></strong>）；刷到电影画面按一下侧键即可自动识屏入库。</p>
           ${lanRowHtml}
           <div class="btn-row">
-            <a class="secondary btn-sm" href="/api/cue/shortcut.shortcut" download="Cue.shortcut" style="text-decoration:none;">下载 iPhone 识屏快捷指令</a>
+            <a class="secondary btn-sm" href="/api/cue/shortcut.shortcut" download="X_Cue.shortcut" style="text-decoration:none;">下载 iPhone 识屏快捷指令</a>
           </div>
         </section>
         `;
@@ -3693,17 +3407,17 @@ volumes:
                 <input id="imp-title" class="input" type="text" placeholder="片名，例如 沙丘 2 2024" required />
                 <input id="imp-magnet" class="input" type="text" placeholder="magnet:?xt=urn:btih:..." required />
                 <div class="btn-row">
-                  <button type="submit" class="ghost btn-sm">${d.mode === "115" && d.has_115 ? "存到 115" : "保存到本地列表"}</button>
+                  <button type="submit" class="ghost btn-sm">${d.mode === "xunlei" && d.has_xunlei ? "存到迅雷" : "保存到本地列表"}</button>
                 </div>
               </form>
             </div>
 
             <div class="sub-block">
               <h4>旧版 CloudDrive2（CD2）兼容</h4>
-              ${cd2ListHtml ? `<ul class="row-list">${cd2ListHtml}</ul>` : `<p class="help">普通用户直接用上方 115 扫码即可，无需配置 CD2。</p>`}
+              ${cd2ListHtml ? `<ul class="row-list">${cd2ListHtml}</ul>` : `<p class="help">普通用户直接连接上方迅雷即可，无需配置 CD2。</p>`}
               <form id="add-cd2-form" class="stack">
                 <input id="cd2-url" class="input" type="url" placeholder="http://192.168.x.x:19798" required />
-                <input id="cd2-root" class="input" type="text" placeholder="/115open/电影" required />
+                <input id="cd2-root" class="input" type="text" placeholder="/media/电影" required />
                 <input id="cd2-token" class="input" type="password" placeholder="CD2 API Token（可选）" />
                 <div class="btn-row">
                   <button type="submit" class="ghost btn-sm">保存 CD2 连接</button>
@@ -3721,7 +3435,7 @@ volumes:
             </div>
           </div>
         </details>
-        <p class="help" style="margin:16px 0 2px;opacity:0.62;font-size:12px;line-height:1.55;">免责声明：Cue 仅为开源本地媒体库自动化管理工具，不存储或传播任何音视频文件，仅供个人技术学习与管理合法享有版权的内容，严禁用于商业或侵权用途，请支持正版。</p>
+        <p class="help" style="margin:16px 0 2px;opacity:0.62;font-size:12px;line-height:1.55;">免责声明：X_Cue（基于 Cue）仅为开源本地媒体库自动化管理工具，不存储或传播任何音视频文件，仅供个人技术学习与管理合法享有版权的内容，严禁用于商业或侵权用途，请支持正版。</p>
       </div>
     `;
     if (draftSnap) {
@@ -3777,7 +3491,7 @@ volumes:
       state.cachedDiagText = "";
     }
     if (!silent) {
-      state.setupMode = data.has_115 ? "115" : data.mode || "magnet";
+      state.setupMode = data.has_xunlei ? "xunlei" : data.mode || "magnet";
       // 开箱第 0 秒直达满血 3D Cover Flow 海报舞台，仅当非演示模式且 URL 显式带 #setup 才进向导页
       const wantSetup = !data.demo_mode && window.location.hash === "#setup";
       state.view = wantSetup ? "setup" : "home";
@@ -3953,17 +3667,17 @@ volumes:
   function buildFallbackDiagText() {
     const d = state.data || {};
     const payload = {
-      app: "Cue",
+      app: "X_Cue",
       version: d.version || "",
       mode: d.mode || "",
-      has_115: Boolean(d.has_115),
+      has_xunlei: Boolean(d.has_xunlei),
       subscriptions: d.douban ? 1 : 0,
       watchlist_count: (d.watchlist || []).length,
       tasks_count: (d.tasks || []).length,
       worker: d.worker || {},
     };
     return (
-      "我在使用 Cue 时遇到问题，以下是自动导出的脱敏诊断信息（不含密码和令牌），请帮我分析原因并给出解决步骤：\n\n" +
+      "我在使用 X_Cue 时遇到问题，以下是自动导出的脱敏诊断信息（不含密码和令牌），请帮我分析原因并给出解决步骤：\n\n" +
       JSON.stringify(payload, null, 2)
     );
   }
@@ -3973,7 +3687,7 @@ volumes:
       .then((diag) => {
         if (diag) {
           state.cachedDiagText =
-            "我在使用 Cue 时遇到问题，以下是自动导出的脱敏诊断信息（不含密码和令牌），请帮我分析原因并给出解决步骤：\n\n" +
+            "我在使用 X_Cue 时遇到问题，以下是自动导出的脱敏诊断信息（不含密码和令牌），请帮我分析原因并给出解决步骤：\n\n" +
             JSON.stringify(diag, null, 2);
         }
       })
@@ -3984,6 +3698,102 @@ volumes:
     const text = state.cachedDiagText || buildFallbackDiagText();
     copySyncNow(text, "已复制脱敏诊断信息，直接发给 AI 即可", triggerBtn);
     refreshDiagnosticsSnapshot();
+  }
+
+  async function submitResourceToDrive(rid, downloaderId, btn, replaceWithBadge = false, label = "迅雷") {
+    if (!rid || !downloaderId) {
+      showToast("请先选择有效的下载连接");
+      return null;
+    }
+    btn.disabled = true;
+    const oldText = btn.textContent;
+    btn.textContent = "提交中…";
+    try {
+      const task = await api("/api/tasks", {
+        method: "POST",
+        body: { resource_id: rid, downloader_id: downloaderId },
+      });
+      if (task?.id && rid) {
+        state.taskByRid.set(rid, task.id);
+        const hit = (state.searchResults?.items || []).find((x) => x.id === rid);
+        if (hit && task.info_hash) hit.info_hash = task.info_hash;
+      }
+      if (replaceWithBadge && btn.isConnected) {
+        const badgeEl = document.createElement("span");
+        badgeEl.className = "badge blue num";
+        badgeEl.textContent = `正在存${label}`;
+        btn.replaceWith(badgeEl);
+      }
+      await loadState({ silent: true });
+      refreshLiveSurfaces();
+      showToast(`已提交到 ${label === "CD2" ? "CD2" : "NAS 迅雷"}`);
+      return task;
+    } catch (err) {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+      showToast(sanitizeUserErrorMessage(err, `提交${label}失败`));
+      return null;
+    }
+  }
+
+  async function submitResourceToXunlei(rid, btn) {
+    const conn = (state.data?.connections || []).find((c) => c.kind === "xunlei" && c.enabled);
+    if (!conn) {
+      showToast("请先在设置中连接 NAS 迅雷");
+      openSettingsDialog();
+      if (!state.data?.demo_mode) {
+        state.settingsMode = "xunlei";
+        renderSettingsDialog();
+      }
+      return;
+    }
+    await submitResourceToDrive(rid, conn.id, btn, false, "迅雷");
+  }
+
+  async function saveXunleiConnection(scope, btn) {
+    const inputId = scope === "setup" ? "#setup-xunlei-url-input" : "#settings-xunlei-url-input";
+    const url = ($(inputId)?.value || "").trim();
+    if (!url) {
+      showToast("请填写官方迅雷客户端的本地地址");
+      return;
+    }
+    const existing = (state.data?.connections || []).find((c) => c.kind === "xunlei");
+    btn.disabled = true;
+    const oldText = btn.textContent;
+    btn.textContent = "连接中…";
+    try {
+      // The server verifies the official client before overwriting an existing connection.
+      await api("/api/connections", {
+        method: "POST",
+        body: {
+          ...(existing ? { id: existing.id } : {}),
+          name: existing?.name || "飞牛迅雷",
+          kind: "xunlei",
+          config: { url },
+          enabled: true,
+        },
+      });
+      await api("/api/cue/mode", { method: "POST", body: { mode: "xunlei", setup_done: true } });
+      await loadState({ silent: true });
+      refreshLiveSurfaces();
+      if (scope === "setup") {
+        state.setupMode = "xunlei";
+        if (state.view === "setup") renderSetupView({ animate: false, preserveDrafts: true });
+      } else if (dialogEl.open && !state.dialogClosing) {
+        state.settingsMode = "xunlei";
+        renderSettingsDialog({ preserveDrafts: true });
+      }
+      showToast("已连接 NAS 迅雷");
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "连接迅雷失败"));
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
   }
 
   async function finishSetup() {
@@ -4005,29 +3815,16 @@ volumes:
         return;
       }
     }
-    if (state.setupMode === "115") {
-      if (!state.data?.has_115) {
-        showToast("请先点上方“扫码绑定 115”，或切到“纯复制磁力”模式");
+    if (state.setupMode === "xunlei") {
+      if (!state.data?.drive) {
+        showToast("请先连接迅雷，或切到“纯复制磁力”模式");
         if (finishBtn) finishBtn.textContent = origText;
         return;
       }
-      const rootInput = ($("#setup-root-input")?.value || "").trim();
-      if (rootInput && rootInput !== state.data?.drive?.config?.root) {
-        try {
-          await api("/api/115/folder", { method: "POST", body: { root: rootInput, create: true } });
-        } catch (err) {
-          showToast(sanitizeUserErrorMessage(err, "目录保存失败"));
-          if (finishBtn) finishBtn.textContent = origText;
-          return;
-        }
-      }
-      await api("/api/cue/mode", { method: "POST", body: { mode: "115", setup_done: true } });
+      await api("/api/cue/mode", { method: "POST", body: { mode: "xunlei", setup_done: true } });
     } else {
       await api("/api/cue/mode", { method: "POST", body: { mode: "magnet", setup_done: true } });
     }
-    stopQrPoll();
-    state.qr = null;
-    state.folderBrowser = null;
     if (window.location.hash === "#setup") {
       history.replaceState(null, "", "#home");
     }
@@ -4173,10 +3970,6 @@ volumes:
           }
         }
       } else if (action === "setup-mode") {
-        stopQrPoll();
-        state.qr = null;
-        state.folderReqSeq += 1;
-        state.folderBrowser = null;
         state.setupMode = btn.dataset.mode;
         renderSetupView({ animate: false });
       } else if (action === "setup-finish") {
@@ -4189,73 +3982,19 @@ volumes:
       } else if (action === "setup-skip") {
         if (window.location.hash === "#setup") history.replaceState(null, "", "#home");
         await loadState({ silent: false });
-      } else if (action === "qr-start") {
-        await startQrLogin(btn.dataset.scope || "settings", state.qrApp);
-      } else if (action === "qr-retry") {
-        await startQrLogin(state.qrScope || "settings", state.qrApp);
-      } else if (action === "qr-cancel") {
-        stopQrPoll();
-        state.qr = null;
-        refreshQrSlot();
-      } else if (action === "unbind-115") {
+      } else if (action === "xunlei-save") {
+        await saveXunleiConnection(btn.dataset.scope || "settings", btn);
+      } else if (action === "xunlei-unbind") {
         btn.disabled = true;
         try {
-          await api("/api/cue/115", { method: "DELETE" });
-          stopQrPoll();
-          state.qr = null;
-          state.folderBrowser = null;
+          await api("/api/cue/xunlei", { method: "DELETE" });
           await loadState({ silent: true });
           state.settingsMode = state.data?.mode || "magnet";
+          state.setupMode = state.data?.has_xunlei ? "xunlei" : state.data?.mode || "magnet";
           refreshLiveSurfaces();
-          if (dialogEl.open) renderSettingsDialog();
-          else if (state.view === "setup") renderSetupView({ animate: false });
-          showToast("已解绑 115 网盘，自动切回纯复制磁力模式");
-        } finally {
-          if (btn.isConnected) btn.disabled = false;
-        }
-      } else if (action === "folder-browse") {
-        await openFolderBrowser(btn.dataset.scope || "settings", "/");
-      } else if (action === "folder-enter") {
-        await openFolderBrowser(state.folderBrowser?.scope || "settings", btn.dataset.path || "/");
-      } else if (action === "folder-pick") {
-        if (btn.disabled) return;
-        const picked = btn.dataset.path || "/Cue影音";
-        const scope = state.folderBrowser?.scope || "settings";
-        btn.disabled = true;
-        try {
-          if (state.data?.has_115) {
-            await api("/api/115/folder", { method: "POST", body: { root: picked, create: false } });
-            await loadState({ silent: true });
-          }
-          const inp = scope === "setup" ? $("#setup-root-input") : $("#settings-root-input");
-          if (inp) inp.value = picked;
-          state.folderReqSeq += 1;
-          state.folderBrowser = null;
-          refreshFolderSlot();
-          if (state.data?.has_115) {
-            refreshLiveSurfaces();
-            if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
-            showToast(`已切换保存目录至 ${picked}`);
-          } else {
-            showToast(`已选择目录 ${picked}`);
-          }
-        } finally {
-          if (btn.isConnected) btn.disabled = false;
-        }
-      } else if (action === "folder-close") {
-        state.folderReqSeq += 1;
-        state.folderBrowser = null;
-        refreshFolderSlot();
-      } else if (action === "save-folder") {
-        const root = ($("#settings-root-input")?.value || "").trim();
-        if (!root || btn.disabled) return;
-        btn.disabled = true;
-        try {
-          await api("/api/115/folder", { method: "POST", body: { root, create: true } });
-          await loadState({ silent: true });
-          refreshLiveSurfaces();
-          showToast(`已切换保存目录至 ${root}`);
           if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+          else if (state.view === "setup") renderSetupView({ animate: false, preserveDrafts: true });
+          showToast("已断开迅雷连接");
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
@@ -4263,16 +4002,12 @@ volumes:
         if (btn.disabled) return;
         btn.disabled = true;
         try {
-          stopQrPoll();
-          state.qr = null;
-          state.folderReqSeq += 1;
-          state.folderBrowser = null;
           state.settingsMode = btn.dataset.mode;
-          if (state.settingsMode === "115" && state.data?.has_115 && state.data?.mode !== "115") {
-            await api("/api/cue/mode", { method: "POST", body: { mode: "115", setup_done: true } });
+          if (state.settingsMode === "xunlei" && state.data?.drive && state.data?.mode !== "xunlei") {
+            await api("/api/cue/mode", { method: "POST", body: { mode: "xunlei", setup_done: true } });
             await loadState({ silent: true });
             refreshLiveSurfaces();
-            showToast("已切换为 115 自动入库模式");
+            showToast("已切换为迅雷自动下载模式");
           } else if (state.settingsMode === "magnet" && state.data?.mode !== "magnet") {
             await api("/api/cue/mode", { method: "POST", body: { mode: "magnet", setup_done: true } });
             await loadState({ silent: true });
@@ -4295,37 +4030,13 @@ volumes:
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
-      } else if (action === "unbind-douban") {
-        if (btn.disabled) return;
-        btn.disabled = true;
-        try {
-          await api("/api/cue/douban", { method: "DELETE" });
-          await loadState({ silent: true });
-          refreshLiveSurfaces();
-          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog();
-          showToast("已取消豆瓣监测");
-        } finally {
-          if (btn.isConnected) btn.disabled = false;
-        }
-      } else if (action === "close-dialog") {
-        closeDialog();
-      } else if (action === "open-settings-douban") {
-        const hadDrawer = Boolean(state.drawerMode);
-        if (hadDrawer && state.overlayDepth > 1) popOverlayHistoryTo(1);
-        closeDrawer({ keepHistory: hadDrawer });
-        openSettingsDialog({ focusDouban: true });
-      } else if (action === "open-settings-advanced") {
-        const hadDrawer = Boolean(state.drawerMode);
-        if (hadDrawer && state.overlayDepth > 1) popOverlayHistoryTo(1);
-        closeDrawer({ keepHistory: hadDrawer });
-        openSettingsDialog({ openAdvanced: true });
-      } else if (action === "open-115-bind") {
+      } else if (action === "open-xunlei-bind") {
         const hadDrawer = Boolean(state.drawerMode);
         if (hadDrawer && state.overlayDepth > 1) popOverlayHistoryTo(1);
         closeDrawer({ keepHistory: hadDrawer });
         openSettingsDialog();
         if (!state.data?.demo_mode) {
-          state.settingsMode = "115";
+          state.settingsMode = "xunlei";
           renderSettingsDialog();
         }
       } else if (action === "reopen-setup") {
@@ -4338,7 +4049,7 @@ volumes:
         setTimeout(() => {
           contentEl.classList.remove("view-fading");
           state.view = "setup";
-          state.setupMode = state.data?.has_115 ? "115" : state.data?.mode || "115";
+          state.setupMode = state.data?.has_xunlei ? "xunlei" : state.data?.mode || "magnet";
           renderSetupView({ animate: true });
         }, 200);
       } else if (action === "copy-lan-url") {
@@ -4383,35 +4094,12 @@ volumes:
           drawerContent.innerHTML = renderSearchDrawerHtml(true);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
-      } else if (action === "save-115") {
-        const rid = btn.dataset.rid;
-        btn.disabled = true;
-        const oldText = btn.textContent;
-        btn.textContent = "提交中…";
-        try {
-          const task = await api("/api/tasks", { method: "POST", body: { resource_id: rid } });
-          if (task?.id && rid) {
-            state.taskByRid.set(rid, task.id);
-            const hit = (state.searchResults?.items || []).find((x) => x.id === rid);
-            if (hit && task.info_hash) hit.info_hash = task.info_hash;
-          }
-          // 局部原地立即变更为“正在存 115”，零滚动跳动
-          if (btn.isConnected) {
-            const badgeEl = document.createElement("span");
-            badgeEl.className = "badge blue num";
-            badgeEl.textContent = "正在存 115";
-            btn.replaceWith(badgeEl);
-          }
-          await loadState({ silent: true });
-          refreshLiveSurfaces();
-          showToast("已提交到 115 离线下载");
-        } catch (err) {
-          if (btn.isConnected) {
-            btn.disabled = false;
-            btn.textContent = oldText;
-          }
-          showToast(sanitizeUserErrorMessage(err, "提交 115 失败"));
-        }
+      } else if (action === "save-drive") {
+        const dl = btn.dataset.downloader || state.data?.drive?.id;
+        const label = state.data?.drive?.kind === "cd2" ? "CD2" : "迅雷";
+        await submitResourceToDrive(btn.dataset.rid, dl, btn, true, label);
+      } else if (action === "xunlei-download") {
+        await submitResourceToXunlei(btn.dataset.rid, btn);
       } else if (action === "copy-magnet") {
         const rid = btn.dataset.rid;
         const readyMag = btn.dataset.magnet || getCachedMagnetSync(rid);
@@ -4510,40 +4198,6 @@ volumes:
           liveBtn.textContent = orig;
           showToast(sanitizeUserErrorMessage(err, "获取磁力链失败，请稍后重试"));
         }
-      } else if (action === "open-magnet") {
-        if (btn.disabled) return;
-        const rid = btn.dataset.rid;
-        const readyMag = btn.dataset.magnet || getCachedMagnetSync(rid);
-        const launchMagnet = (mag) => {
-          let copied = execCopyFallback(mag);
-          if (!copied && window.isSecureContext && navigator.clipboard?.writeText) {
-            copied = true;
-            navigator.clipboard.writeText(mag).catch(() => {});
-          }
-          const a = document.createElement("a");
-          a.href = mag;
-          a.rel = "noreferrer";
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          showToast(
-            copied ? "已复制磁力链，正在尝试唤起下载器" : "正在尝试唤起下载器（如需复制请点复制磁力）"
-          );
-        };
-        if (readyMag && readyMag.startsWith("magnet:?")) {
-          launchMagnet(readyMag);
-          return;
-        }
-        const reqSeq = state.searchSeq;
-        btn.disabled = true;
-        try {
-          const magnet = await resolveResourceMagnet(rid);
-          if (!magnet || !magnet.startsWith("magnet:?")) throw new Error("无效的磁力链");
-          if (reqSeq !== state.searchSeq || state.drawerMode !== "search") return;
-          launchMagnet(magnet);
-        } finally {
-          if (btn.isConnected) btn.disabled = false;
-        }
       } else if (action === "copy-raw-magnet") {
         copySyncNow(btn.dataset.magnet || "", "已复制高清磁力链", btn);
       } else if (action === "quick-search") {
@@ -4598,7 +4252,7 @@ volumes:
           });
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          showToast("已重新提交到 115");
+          showToast("已重新提交到迅雷");
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
@@ -4821,11 +4475,11 @@ volumes:
       if (submitBtn) submitBtn.disabled = true;
       try {
         const item = await api("/api/import", { method: "POST", body: { title, magnet } });
-        if (state.data?.mode === "115" && state.data?.has_115) {
+        if (state.data?.mode === "xunlei" && state.data?.has_xunlei) {
           await api("/api/tasks", { method: "POST", body: { resource_id: item.id } });
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          showToast("已提交到 115 离线下载");
+          showToast("已提交到 NAS 迅雷下载");
         } else {
           showToast("已保存到本地索引，搜片时可直接找到");
         }
@@ -4848,7 +4502,7 @@ volumes:
       try {
         await api("/api/connections", {
           method: "POST",
-          body: { name: "CD2 · 115", kind: "cd2", config, enabled: true },
+          body: { name: "CD2 · 备用下载", kind: "cd2", config, enabled: true },
         });
         await loadState({ silent: true });
         refreshLiveSurfaces();
@@ -4863,11 +4517,6 @@ volumes:
   });
 
   document.addEventListener("change", async (e) => {
-    if (e.target.id === "qr-channel-select") {
-      const nextChannel = e.target.value || "alipaymini";
-      await startQrLogin(state.qrScope || "settings", nextChannel);
-      return;
-    }
     if (e.target.id === "import-client-json") {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -5007,14 +4656,11 @@ volumes:
     const wantSetup = window.location.hash === "#setup";
     const nextView = wantSetup ? "setup" : "home";
     if (state.view !== nextView) {
-      stopQrPoll();
-      state.qr = null;
-      state.folderBrowser = null;
       if (dialogEl.open && !state.dialogClosing) closeDialog();
       if (state.drawerMode) closeDrawer();
       state.view = nextView;
       if (nextView === "setup") {
-        state.setupMode = d.has_115 ? "115" : d.mode || "magnet";
+        state.setupMode = d.has_xunlei ? "xunlei" : d.mode || "magnet";
         renderSetupView({ animate: true });
       } else {
         renderHomeView({ animate: true, choreo: "intro" });
@@ -5032,7 +4678,7 @@ volumes:
       contentEl.innerHTML = `
         <div class="setup-shell">
           <div class="setup-head">
-            <h1>Cue 服务暂未就绪</h1>
+            <h1>X_Cue 服务暂未就绪</h1>
             <p>${esc(sanitizeUserErrorMessage(err, "无法连接后端接口，请检查 8766 服务状态"))}</p>
           </div>
         </div>

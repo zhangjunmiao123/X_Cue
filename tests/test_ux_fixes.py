@@ -1,4 +1,4 @@
-"""Regression tests for zero-config public gateway, smart candidate matching, Douban links, and 115 lifecycle."""
+"""Regression tests for zero-config public gateway, smart candidate matching, Douban links, and Xunlei lifecycle."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from cinebridge.app import create_app
 from cinebridge.connectors import DoubanSource, choose_candidate, extract_douban_user_id
 from cinebridge.core import Store, clean_folder_title
 from cinebridge.engine import BUILTIN_SOURCE_ID, DEFAULT_PUBLIC_GATEWAY, Engine
-from cinebridge.p115 import P115Direct
 
 MAG_A = "magnet:?xt=urn:btih:" + "a1" * 20
 MAG_B = "magnet:?xt=urn:btih:" + "b2" * 20
@@ -241,7 +240,7 @@ def test_builtin_public_gateway_zero_config_and_preserve_value_error(tmp_path, m
     assert err_sr["errors"][0]["message"] == "请求过于频繁，请稍后再试"
 
 
-def test_115_lifecycle_reenqueue_delete_unbind_and_deep_bdmv(tmp_path, monkeypatch):
+def test_xunlei_lifecycle_reenqueue_delete_unbind(tmp_path, monkeypatch):
     assert clean_folder_title("2200.沙丘2[HDR+杜比视界][4ksj.com].Dune.Part.Two.2024.2160p.BluRay") == "沙丘2 Dune Part Two 2024"
 
     app = create_app(tmp_path, worker=False)
@@ -249,29 +248,16 @@ def test_115_lifecycle_reenqueue_delete_unbind_and_deep_bdmv(tmp_path, monkeypat
     engine: Engine = app.state.engine
     client = TestClient(app)
 
-    prepare_calls = []
-    monkeypatch.setattr(
-        app_mod,
-        "qr_poll",
-        lambda uid, t, s, a: {
-            "state": "confirmed",
-            "cookie": "UID=99_A1_1; CID=c; SEID=s",
-            "account": "影迷99",
-            "user_id": "99",
-        },
-    )
-
-    class SpyP115:
+    class SpyXunlei:
         def __init__(self, cfg):
             pass
 
-        def prepare(self, root):
-            prepare_calls.append(root)
-            return "1"
+        def prepare(self, folder):
+            return ""
 
         def submit(self, magnet, folder):
             if magnet == MAG_B:
-                raise ValueError("115 离线添加失败：本月离线配额已用完")
+                raise ValueError("迅雷离线添加失败：本月离线配额已用完")
 
         def status(self, info_hash, folder=""):
             return {"status": "downloading", "progress": 10}
@@ -282,39 +268,33 @@ def test_115_lifecycle_reenqueue_delete_unbind_and_deep_bdmv(tmp_path, monkeypat
         def close(self):
             pass
 
-    monkeypatch.setattr(app_mod, "P115Direct", SpyP115)
-    engine.downloader_factory = lambda c: SpyP115(c["config"])
-
-    # 1) 扫码成功瞬间绝不调用 prepare("/Cue影音") 污染网盘根目录
-    poll = client.post(
-        "/api/115/qr/poll",
-        json={"uid": "qruid88888888", "time": 1, "sign": "s", "app": "wechatmini", "root": "/Cue影音"},
+    engine.downloader_factory = lambda c: SpyXunlei(c["config"])
+    conn = store.save_connection(
+        {"name": "飞牛迅雷", "kind": "xunlei", "config": {"url": "http://127.0.0.1:23754"}}
     )
-    assert poll.status_code == 200
-    assert prepare_calls == []
 
-    # 2) cancelled 任务再次存 115 自动重新激活为 queued（解除永久死锁）
+    # 1) cancelled 任务再次提交时自动重新激活为 queued（解除永久死锁）
     res_a = store.cache_resource(
         {"title": "2200.沙丘2.2024.2160p", "name": "2200.沙丘2.2024.2160p", "magnet": MAG_A, "size": 1, "format": "magnet"},
         "import",
     )
     assert res_a["info_hash"] == "a1" * 20
-    t1 = client.post("/api/tasks", json={"resource_id": res_a["id"]}).json()
+    t1 = client.post("/api/tasks", json={"resource_id": res_a["id"], "downloader_id": conn["id"]}).json()
     assert t1["status"] == "queued"
-    assert "/沙丘2 2024 [" in t1["folder"]
+    assert "沙丘2 2024 [" in t1["folder"]
     client.post(f"/api/tasks/{t1['id']}/cancel")
     assert store.task(t1["id"])["status"] == "cancelled"
 
-    t1_again = client.post("/api/tasks", json={"resource_id": res_a["id"]}).json()
+    t1_again = client.post("/api/tasks", json={"resource_id": res_a["id"], "downloader_id": conn["id"]}).json()
     assert t1_again["id"] == t1["id"]
     assert t1_again["status"] == "queued"
 
-    # 3) _tick 单轮批量处理全部 queued 任务，且明确 ValueError 直标 failed 保留真实原因
+    # 2) _tick 单轮批量处理全部 queued 任务，且明确 ValueError 直标 failed 保留真实原因
     res_b = store.cache_resource(
         {"title": "Quota Film", "name": "Quota.Film.2160p", "magnet": MAG_B, "size": 1, "format": "magnet"},
         "import",
     )
-    t2 = client.post("/api/tasks", json={"resource_id": res_b["id"]}).json()
+    t2 = client.post("/api/tasks", json={"resource_id": res_b["id"], "downloader_id": conn["id"]}).json()
     engine.tick()
 
     assert store.task(t1["id"])["status"] == "downloading"
@@ -322,41 +302,12 @@ def test_115_lifecycle_reenqueue_delete_unbind_and_deep_bdmv(tmp_path, monkeypat
     assert t2_after["status"] == "failed"
     assert "配额已用完" in t2_after["message"]
 
-    # 4) DELETE /api/tasks/{tid} 支持移除失败任务
+    # 3) DELETE /api/tasks/{tid} 支持移除失败任务
     assert client.delete(f"/api/tasks/{t2['id']}").status_code == 200
     assert store.task(t2["id"]) is None
 
-    # 5) DELETE /api/cue/115 一键解绑 115（即使有正在下载的历史任务也不报 400 卡死）
-    unbind_res = client.delete("/api/cue/115")
+    # 4) 断开迅雷会取消仍在进行的任务并把订阅退回纯磁力，不因历史任务报 400
+    unbind_res = client.delete("/api/cue/xunlei")
     assert unbind_res.status_code == 200
-    assert unbind_res.json()["has_115"] is False
+    assert unbind_res.json()["has_xunlei"] is False
     assert unbind_res.json()["mode"] == "magnet"
-
-    # 6) P115Direct 目录翻页与 BDMV 深层原盘 (depth <= 5) 媒体文件发现
-    tree = {
-        "0": [{"n": "Movies", "cid": "10"}],
-        "10": [{"n": "Dune2_Disk", "cid": "20"}],
-        "20": [{"n": "DUNE_PART_TWO_UHD", "cid": "30"}],
-        "30": [{"n": "BDMV", "cid": "40"}],
-        "40": [{"n": "STREAM", "cid": "50"}],
-        "50": [{"n": "00001.m2ts", "fid": "f99", "s": 68_000_000_000}],
-    }
-
-    def p115_tree_handler(req: httpx.Request) -> httpx.Response:
-        cid = req.url.params.get("cid", "0")
-        offset = int(req.url.params.get("offset", "0"))
-        if cid == "0" and offset == 0:
-            # 模拟第一页 50 个普通文件，第二页才是目标文件夹 Movies
-            files_page = [{"n": f"loose_{i}.txt", "fid": f"lf{i}", "s": 10} for i in range(50)]
-            return httpx.Response(200, json={"state": True, "count": 51, "data": files_page})
-        if cid == "0" and offset >= 50:
-            return httpx.Response(200, json={"state": True, "count": 51, "data": tree["0"]})
-        return httpx.Response(200, json={"state": True, "count": len(tree.get(cid, [])), "data": tree.get(cid, [])})
-
-    p_adapter = P115Direct(
-        {"cookie": "UID=1_A1_1; CID=x; SEID=y"},
-        http=httpx.Client(transport=httpx.MockTransport(p115_tree_handler)),
-    )
-    assert [d["name"] for d in p_adapter.ls_dirs("/")] == ["Movies"]
-    m2ts = p_adapter.media_files("/Movies/Dune2_Disk")
-    assert m2ts == ["/Movies/Dune2_Disk/DUNE_PART_TWO_UHD/BDMV/STREAM/00001.m2ts"]

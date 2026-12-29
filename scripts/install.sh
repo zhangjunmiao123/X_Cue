@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Cue 一键启动与更新脚本（国内免代理直连 + 全新 Mac/Linux 免装 Docker/Git/Python 自动绿色引导）
+# X_Cue 一键启动与更新脚本（国内免代理直连 + 全新 Mac/Linux 免装 Docker/Git/Python 自动绿色引导）
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/cue/bin:$HOME/.local/share/mise/shims:${PATH:-}"
 
@@ -11,18 +11,18 @@ for arg in "$@"; do
   esac
 done
 
-PORT="${CUE_PORT:-${CINEBRIDGE_PORT:-8766}}"
+PORT="${CUE_PORT:-${CINEBRIDGE_PORT:-8767}}"
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
   echo "无效端口号：${PORT}（需为 1~65535 之间的整数）" >&2
   exit 1
 fi
 
-MIRROR_BASE="${CUE_MIRROR_BASE:-https://cue.mukicheung.com}"
+MIRROR_BASE="${CUE_MIRROR_BASE:-https://raw.githubusercontent.com/zhangjunmiao123/X_Cue/main}"
 MIRROR_BASE="${MIRROR_BASE%/}"
 MIRROR_HOST="${MIRROR_BASE#https://}"
 MIRROR_HOST="${MIRROR_HOST#http://}"
 MIRROR_HOST="${MIRROR_HOST%/}"
-TARGET_VERSION="2.0.3"
+TARGET_VERSION="0.1.0"
 url="http://127.0.0.1:${PORT}"
 
 local_health_body() {
@@ -32,7 +32,7 @@ local_health_body() {
 local_health_ok() {
   local body
   body="$(local_health_body)"
-  [[ "$body" == *'"app"'* && "$body" == *'"Cue"'* ]]
+  [[ "$body" == *'"app"'* && "$body" == *'"X_Cue"'* ]]
 }
 
 local_version_current() {
@@ -67,14 +67,14 @@ detect_lan_ip() {
 }
 
 if [[ "$FORCE_UPDATE" != "1" ]] && local_health_ok && ! local_version_current; then
-  echo "检测到修复更新 Cue v${TARGET_VERSION}，正在自动热升级..."
+  echo "检测到修复更新 X_Cue v${TARGET_VERSION}，正在自动热升级..."
   FORCE_UPDATE="1"
 fi
 
 if [[ "$FORCE_UPDATE" != "1" ]]; then
   if local_health_ok; then
     lan_ip="$(detect_lan_ip)"
-    echo "Cue 已在运行：${url}（如需升级最新版可加 --update 参数）"
+    echo "X_Cue 已在运行：${url}（如需升级最新版可加 --update 参数）"
     if [[ -n "$lan_ip" ]]; then
       echo "同一 Wi-Fi 手机 / iPhone 侧键识屏地址：http://${lan_ip}:${PORT}"
     fi
@@ -85,13 +85,13 @@ if [[ "$FORCE_UPDATE" != "1" ]]; then
     fi
     exit 0
   elif port_in_use; then
-    echo "错误：本机端口 ${PORT} 已被其他程序占用（非 Cue 服务）。" >&2
+    echo "错误：本机端口 ${PORT} 已被其他程序占用（非 X_Cue 服务）。" >&2
     echo "请先关闭占用端口 ${PORT} 的程序，或改用其他端口启动：CUE_PORT=8767 bash install.sh" >&2
     exit 1
   fi
 else
   if port_in_use && ! local_health_ok; then
-    echo "错误：本机端口 ${PORT} 已被其他无关程序占用，无法在此端口升级启动 Cue。" >&2
+    echo "错误：本机端口 ${PORT} 已被其他无关程序占用，无法在此端口升级启动 X_Cue。" >&2
     echo "请先关闭占用端口 ${PORT} 的程序，或指定新端口：CUE_PORT=8767 bash install.sh --update" >&2
     exit 1
   fi
@@ -115,13 +115,13 @@ sync_source_tree() {
       fi
     fi
   done
-  chmod 0755 "$dst/scripts/install.sh" "$dst/scripts/Cue-Mac.command" 2>/dev/null || true
+  chmod 0755 "$dst/scripts/install.sh" "$dst/scripts/X_Cue-Mac.command" 2>/dev/null || true
   return 0
 }
 
 fetch_latest_source() {
   local dest="$1"
-  local repo="${2:-Mukicheung/Cue}"
+  local repo="${2:-zhangjunmiao123/X_Cue}"
   local tmp_dir
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/cue-src.XXXXXX")"
   local tmp_tgz="$tmp_dir/pkg.tar.gz"
@@ -190,7 +190,7 @@ stop_existing_cue() {
   done < <(ps -axo pid=,command= 2>/dev/null | awk '{$1=$1; print}' || true)
 
   if (( stopped_any == 1 )); then
-    echo "正在平滑停止旧版 Cue 本机进程..."
+    echo "正在平滑停止旧版 X_Cue 本机进程..."
     for _ in $(seq 1 10); do
       port_in_use || break
       sleep 0.4
@@ -203,26 +203,26 @@ stop_existing_cue() {
   fi
 }
 
-if [[ -f ./compose.yaml && -f ./pyproject.toml ]] && grep -q 'name = "cinebridge"' ./pyproject.toml; then
+if [[ -f ./compose.yaml && -f ./pyproject.toml ]] && grep -q 'name = "x-cue"' ./pyproject.toml; then
   install_dir="$PWD"
   if [[ "$FORCE_UPDATE" != "1" ]] && ! grep -q "version = \"${TARGET_VERSION}\"" ./pyproject.toml; then
     FORCE_UPDATE="1"
   fi
   if [[ "$FORCE_UPDATE" == "1" ]]; then
-    echo "正在更新当前目录 Cue 至最新版本..."
+    echo "正在更新当前目录 X_Cue 至最新版本..."
     fetch_latest_source "$install_dir" || echo "提示：在线拉取更新未成功，将继续使用当前本地代码启动。"
   fi
 else
-  CUE_REPO="${CUE_REPO:-Mukicheung/Cue}"
+  CUE_REPO="${CUE_REPO:-zhangjunmiao123/X_Cue}"
   [[ "$CUE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo '无效仓库名称' >&2; exit 1; }
-  install_dir="${CUE_INSTALL_DIR:-$HOME/cue}"
+  install_dir="${CUE_INSTALL_DIR:-$HOME/X_Cue}"
   if [[ -f "$install_dir/pyproject.toml" && "$FORCE_UPDATE" != "1" ]] && ! grep -q "version = \"${TARGET_VERSION}\"" "$install_dir/pyproject.toml"; then
     FORCE_UPDATE="1"
   fi
   if [[ ! -f "$install_dir/pyproject.toml" || "$FORCE_UPDATE" == "1" ]]; then
-    echo "正在获取 Cue 最新正式版..."
+    echo "正在获取 X_Cue 最新正式版..."
     if ! fetch_latest_source "$install_dir" "$CUE_REPO"; then
-      echo "下载 Cue 源码失败，请检查网络连接后重试。" >&2
+      echo "下载 X_Cue 源码失败，请检查网络连接后重试。" >&2
       exit 1
     fi
   fi
@@ -238,7 +238,7 @@ wait_and_open_browser() {
   local target_url="$1"
   for _ in $(seq 1 80); do
     if local_health_ok; then
-      echo "Cue 服务已就绪：${target_url}"
+      echo "X_Cue 服务已就绪：${target_url}"
       if command -v open >/dev/null 2>&1; then
         open "$target_url" >/dev/null 2>&1 || true
       elif command -v xdg-open >/dev/null 2>&1; then
@@ -252,25 +252,28 @@ wait_and_open_browser() {
 }
 
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  echo "检测到运行中的 Docker，正在拉取最新镜像并启动 Cue..."
-  if docker pull "${MIRROR_HOST}/mukicheung/cue:latest" >/dev/null 2>&1; then
-    docker tag "${MIRROR_HOST}/mukicheung/cue:latest" cinebridge:local >/dev/null 2>&1 || true
-    if CUE_PORT="$PORT" docker compose up -d --no-build --force-recreate --wait --wait-timeout 120; then
-      wait_and_open_browser "$url" || true
-      lan_ip="$(detect_lan_ip)"
-      printf '\nCue 已在后台常驻启动：%s\n' "$url"
-      if [[ -n "$lan_ip" ]]; then
-        printf '同一 Wi-Fi 手机 / iPhone 侧键识屏地址：http://%s:%s\n' "$lan_ip" "$PORT"
-      else
-        printf '局域网其他设备访问：http://<本机局域网IP>:%s\n' "$PORT"
-      fi
-      exit 0
+  compose_file="compose.yaml"
+  # On a Linux host (including fnOS), host networking is required to reach the
+  # official Xunlei client on 127.0.0.1; that profile listens on 8767.
+  if [[ "$(uname -s)" == "Linux" && -f docker-compose.fnos.yml && "$PORT" == "8767" ]]; then
+    compose_file="docker-compose.fnos.yml"
+  fi
+  echo "检测到运行中的 Docker，正在构建并启动 X_Cue（首次构建可能需要几分钟）..."
+  if CUE_PORT="$PORT" docker compose -f "$compose_file" up -d --build --force-recreate --wait --wait-timeout 300; then
+    wait_and_open_browser "$url" || true
+    lan_ip="$(detect_lan_ip)"
+    printf '\nX_Cue 已在后台常驻启动：%s\n' "$url"
+    if [[ -n "$lan_ip" ]]; then
+      printf '同一 Wi-Fi 手机 / iPhone 侧键识屏地址：http://%s:%s\n' "$lan_ip" "$PORT"
+    else
+      printf '局域网其他设备访问：http://<本机局域网IP>:%s\n' "$PORT"
     fi
+    exit 0
   fi
   if [[ "$FORCE_UPDATE" == "1" ]] && port_in_use && local_health_ok; then
-    CUE_PORT="$PORT" docker compose down >/dev/null 2>&1 || true
+    CUE_PORT="$PORT" docker compose -f "$compose_file" down >/dev/null 2>&1 || true
   fi
-  echo "预编译容器未命中，切换本机 Python 极速模式..."
+  echo "Docker 启动未成功，切换本机 Python 极速模式..."
 elif [[ -d "$HOME/.docker" || -d "/Applications/Docker.app" || -d "/Applications/OrbStack.app" ]]; then
   echo "提示：检测到本机安装了 Docker 但当前未运行，将使用本机独立 Python 数据目录启动（若之前在 Docker 内绑定过账号，启动 Docker 后重跑即可恢复）。"
 fi
@@ -282,7 +285,7 @@ if port_in_use; then
   fi
   stop_existing_cue
   if port_in_use; then
-    echo "提示：端口 ${PORT} 上已有运行中的 Cue 容器或守护实例，请停止旧容器后再切换到本机模式。" >&2
+    echo "提示：端口 ${PORT} 上已有运行中的 X_Cue 容器或守护实例，请停止旧容器后再切换到本机模式。" >&2
     exit 1
   fi
 fi
@@ -388,7 +391,7 @@ bootstrap_with_uv() {
       "$uv_bin" venv --python 3.12 "$VENV_DIR"
     fi
   fi
-  echo "[2/2] 正在通过高速镜像安装 Cue 组件..."
+  echo "[2/2] 正在通过高速镜像安装 X_Cue 组件..."
   uv_fast_install "$uv_bin"
 }
 
@@ -410,7 +413,7 @@ if [[ ! -x "$VENV_DIR/bin/cinebridge" || "$FORCE_UPDATE" == "1" ]]; then
 fi
 
 lan_ip="$(detect_lan_ip)"
-printf '\n正在启动 Cue 服务：%s（就绪后将自动打开浏览器）\n' "$url"
+printf '\n正在启动 X_Cue 服务：%s（就绪后将自动打开浏览器）\n' "$url"
 if [[ -n "$lan_ip" ]]; then
   printf '同一 Wi-Fi 手机 / iPhone 侧键识屏地址：http://%s:%s\n' "$lan_ip" "$PORT"
 fi

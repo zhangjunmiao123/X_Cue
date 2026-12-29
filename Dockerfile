@@ -1,4 +1,5 @@
 FROM python:3.13-slim
+LABEL org.opencontainers.image.title="X_Cue" org.opencontainers.image.description="Cue-derived self-hosted media automation with Xunlei NAS downloads"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 CINEBRIDGE_DATA=/data
 WORKDIR /app
 COPY requirements.lock ./

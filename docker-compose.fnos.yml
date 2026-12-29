@@ -1,18 +1,19 @@
-# 飞牛 NAS（fnOS）专用零配置 Compose：无需下载代码仓库，在飞牛「Docker -> Compose -> 新增项目」直接粘贴点启动即可
-# 国内网络默认走 cue.mukicheung.com 直连镜像加速（海外环境也可改为 ghcr.io/mukicheung/cue:latest）
-# 启动后浏览器打开 http://你的飞牛局域网IP:8766，按页面两步引导扫码绑定 115 即可
+# X_Cue for 飞牛 NAS（fnOS）。
+# 官方迅雷只监听 NAS 的 127.0.0.1:23754，因此 X_Cue 必须使用 host 网络。
+# 该配置默认监听 8767，避免和已有的 Cue（8766）冲突；如 8767 被占用，修改 command 中的端口。
 services:
-  cue:
-    image: cue.mukicheung.com/mukicheung/cue:latest
-    container_name: cue
+  x-cue:
+    build: .
+    image: x-cue:local
+    container_name: x-cue
     init: true
     restart: unless-stopped
-    ports:
-      - "8766:8766"
+    network_mode: host
+    command: ["cinebridge", "serve", "--host", "0.0.0.0", "--port", "8767"]
     environment:
       - TZ=Asia/Shanghai
     volumes:
-      - cue-data:/data
+      - x-cue-data:/data
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -27,4 +28,4 @@ services:
         max-file: "3"
 
 volumes:
-  cue-data:
+  x-cue-data:

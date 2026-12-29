@@ -20,16 +20,16 @@ from .connectors import (
     safe_poster_url,
 )
 from .core import is_safe_user_error, normalize_magnet
-from .p115 import P115AuthError, P115Direct
+from .xunlei import XunleiAuthError, XunleiDirect
 
-DRIVE_KINDS = ("p115", "cd2")
+DRIVE_KINDS = ("xunlei", "cd2")
 DEFAULT_PUBLIC_GATEWAY = "https://cue-api.nyork.cn"
 BUILTIN_SOURCE_ID = "builtin-gateway"
 
 
 def _default_downloader(connection):
-    if connection["kind"] == "p115":
-        return P115Direct(connection["config"])
+    if connection["kind"] == "xunlei":
+        return XunleiDirect(connection["config"])
     return CD2(connection["config"])
 
 
@@ -194,14 +194,14 @@ class Engine:
         if not downloader_id:
             choices = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
             if choices:
-                # Prefer native p115 over cd2 if both exist
-                p115s = [c for c in choices if c["kind"] == "p115"]
-                downloader_id = (p115s[0] if p115s else choices[0])["id"]
+                # Prefer the native Xunlei adapter over legacy CD2 when both exist.
+                xunleis = [c for c in choices if c["kind"] == "xunlei"]
+                downloader_id = (xunleis[0] if xunleis else choices[0])["id"]
         item = self.store.resource(rid)
         c = self.store.connection(downloader_id, private=True)
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
-            raise ValueError("请选择有效资源和已启用的 115 连接")
-        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/Cue影音"))
+            raise ValueError("请选择有效资源和已启用的迅雷或 CD2 连接")
+        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/"))
 
     def tick(self):
         with self._tick_lock:
@@ -235,14 +235,14 @@ class Engine:
                 remote = self.downloader_factory(connection)
                 remote.prepare(task["folder"])
             except Exception as exc:
-                if isinstance(exc, P115AuthError):
+                if isinstance(exc, XunleiAuthError):
                     self._report_auth_expired(str(exc))
                 if is_safe_user_error(exc):
                     msg = str(exc)
                 else:
                     msg = (
-                        "准备 115 目录失败，请检查扫码登录态与目录权限"
-                        if connection and connection.get("kind") == "p115"
+                        "准备迅雷连接失败，请检查官方迅雷客户端是否已登录并可访问"
+                        if connection and connection.get("kind") == "xunlei"
                         else "准备目录失败；请检查 CD2 连接和目录权限"
                     )
                 with self.lock:
@@ -252,17 +252,23 @@ class Engine:
                     remote.submit(task["magnet"], task["folder"])
                     with self.lock:
                         self.store.update_task(
-                            task["id"], status="submitted", message="已提交到离线队列，等待远端下载"
+                            task["id"],
+                            status="submitted",
+                            message=(
+                                "已提交到迅雷下载队列，等待 NAS 迅雷下载"
+                                if connection.get("kind") == "xunlei"
+                                else "已提交到下载队列，等待远端下载"
+                            ),
                         )
                 except Exception as exc:
-                    if isinstance(exc, P115AuthError):
+                    if isinstance(exc, XunleiAuthError):
                         self._report_auth_expired(str(exc))
                     if is_safe_user_error(exc):
                         with self.lock:
                             self.store.update_task(
                                 task["id"],
                                 status="failed",
-                                message=str(exc).strip() or "115 离线添加失败，请检查配额或登录状态",
+                                message=str(exc).strip() or "迅雷下载任务提交失败，请检查官方迅雷客户端状态",
                             )
                     else:
                         with self.lock:
@@ -293,25 +299,25 @@ class Engine:
                         remote, connection = remote_entry
                     status = remote.status(task["info_hash"], task["folder"])
                     if status["status"] == "finished" or task["status"] == "downloaded":
+                        if connection.get("kind") == "xunlei":
+                            self._verify_retries.pop(task["id"], None)
+                            files = status.get("files") or []
+                            if self._safe_update_polled_task(
+                                task["id"],
+                                status="completed",
+                                progress=100,
+                                files=files,
+                                message="迅雷任务已完成",
+                            ):
+                                self.store.event("迅雷任务已完成")
+                            continue
                         self._safe_update_polled_task(
                             task["id"], status="downloaded", progress=100, message="下载完成，正在验证媒体文件"
                         )
                         files = remote.media_files(task["folder"])
-                        fallback_from_existing = False
-                        if (
-                            not files
-                            and status.get("file_id")
-                            and hasattr(remote, "media_files_by_cid")
-                        ):
-                            files = remote.media_files_by_cid(status["file_id"], prefix=task["folder"])
-                            fallback_from_existing = bool(files)
                         if files:
                             self._verify_retries.pop(task["id"], None)
-                            done_msg = (
-                                "115 离线已完成（命中既有离线目录媒体文件）"
-                                if fallback_from_existing
-                                else "远端下载完成，媒体文件已验证"
-                            )
+                            done_msg = "远端下载完成，媒体文件已验证"
                             if self._safe_update_polled_task(
                                 task["id"],
                                 status="completed",
@@ -333,18 +339,33 @@ class Engine:
                     elif status["status"] in ("pending", "downloading"):
                         self._verify_retries.pop(task["id"], None)
                         self._safe_update_polled_task(
-                            task["id"], status="downloading", progress=status["progress"], message="远端正在下载"
+                            task["id"],
+                            status="downloading",
+                            progress=status["progress"],
+                            message=(
+                                "NAS 迅雷正在下载"
+                                if connection.get("kind") == "xunlei"
+                                else "远端正在下载"
+                            ),
+                        )
+                    elif status["status"] == "paused":
+                        self._verify_retries.pop(task["id"], None)
+                        self._safe_update_polled_task(
+                            task["id"],
+                            status="downloading",
+                            progress=status["progress"],
+                            message="迅雷任务已暂停，可在官方迅雷客户端继续",
                         )
                     elif status["status"] == "error":
                         self._verify_retries.pop(task["id"], None)
                         err_msg = (
-                            "115 离线下载失败，可稍后重试"
-                            if connection.get("kind") == "p115"
+                            "迅雷下载失败，请在官方迅雷客户端检查后重试"
+                            if connection.get("kind") == "xunlei"
                             else "远端下载失败，请先处理 CD2 中的失败任务再重试"
                         )
                         self._safe_update_polled_task(task["id"], status="failed", message=err_msg)
-                except P115AuthError as exc:
-                    msg = str(exc) or "115 登录态已过期，请重新扫码绑定"
+                except XunleiAuthError as exc:
+                    msg = str(exc) or "官方迅雷客户端登录态已过期，请在迅雷客户端重新登录"
                     self._report_auth_expired(msg)
                     self._safe_update_polled_task(task["id"], message=msg)
                 except Exception as exc:
@@ -612,7 +633,7 @@ class Engine:
         c = self.store.connection(downloader_id, private=True)
         if not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             return 0
-        root = c["config"].get("root", "/Cue影音")
+        root = c["config"].get("root", "/")
         promoted = 0
         for row in self.store.watchlist():
             if row["status"] != "ready_magnet" or not row.get("best_magnet"):
@@ -649,7 +670,7 @@ class Engine:
     def _search_waiting_inner(self):
         drive_conns = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
         drive_ids = {c["id"] for c in drive_conns}
-        mode = self.store.get_setting("mode", "") or ("115" if drive_conns else "magnet")
+        mode = self.store.get_setting("mode", "") or ("xunlei" if drive_conns else "magnet")
         magnet_mode = mode == "magnet"
         for item in self.store.watchlist():
             if self.stop_event.is_set():

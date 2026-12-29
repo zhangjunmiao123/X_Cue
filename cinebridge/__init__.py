@@ -1,3 +1,3 @@
-"""Cue (cinebridge): independently implemented, user-owned media automation."""
+"""X_Cue (cinebridge package): Cue-derived, user-owned media automation for Xunlei NAS."""
 
-__version__ = "2.1.0"
+__version__ = "0.1.0"

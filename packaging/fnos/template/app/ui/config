@@ -1,8 +1,8 @@
 {
   ".url": {
     "cue.Application": {
-      "title": "Cue",
-      "desc": "豆瓣想看自动收 4K 与 115 扫码入库",
+      "title": "X_Cue",
+      "desc": "豆瓣想看自动追更与官方迅雷 NAS 下载",
       "icon": "images/icon_{0}.png",
       "type": "url",
       "protocol": "http",

@@ -100,7 +100,7 @@ def test_catalog_to_library_survives_restart_without_duplicate(tmp_path):
             json={
                 "name": "Protocol fixture",
                 "kind": "cd2",
-                "config": {"url": f"http://127.0.0.1:{port}", "token": "test-token", "root": "/115/Movies"},
+                "config": {"url": f"http://127.0.0.1:{port}", "token": "test-token", "root": "/media/Movies"},
             },
         ).json()
         sub = c.post(

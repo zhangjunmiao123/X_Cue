@@ -1,4 +1,4 @@
-"""Cue v2.1 tests: Docker bridge virtual IP filtering, real LAN URL extraction, and remote access gate."""
+"""X_Cue tests: Docker bridge virtual IP filtering, real LAN URL extraction, and remote access gate."""
 
 from __future__ import annotations
 
@@ -86,8 +86,8 @@ def test_cli_serve_prints_container_guidance_when_bridge_ip_filtered(tmp_path, m
     )
     cli_mod.main()
     out = capsys.readouterr().out
-    assert "Cue (本机) -> http://127.0.0.1:8766" in out
-    assert "Cue (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:8766（请勿使用 172.17/18 等容器内部 IP）" in out
+    assert "X_Cue (本机) -> http://127.0.0.1:8766" in out
+    assert "X_Cue (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:8766（请勿使用 172.17/18 等容器内部 IP）" in out
 
 
 def test_compute_lan_url_extracts_real_lan_host_and_filters_container_ip(tmp_path, monkeypatch):
@@ -219,7 +219,7 @@ def test_lan_and_tailscale_pass_without_password_while_external_is_blocked_403(t
     # Browser GET / -> 403 minimal Chinese HTML protection page
     r_html_v4 = ext_direct_v4.get("/", headers={"Host": "203.0.113.45:8766"})
     assert r_html_v4.status_code == 403
-    assert "Cue · 外网访问已受保护" in r_html_v4.text
+    assert "X_Cue · 外网访问已受保护" in r_html_v4.text
     assert "进入 设置 -&gt; 外网访问保护 设置你的个人访问密码" in r_html_v4.text
 
     r_html_v6 = ext_direct_v6.get("/")
@@ -406,7 +406,7 @@ def test_lan_password_setup_external_401_unlock_cookie_rotation_and_shortcut_key
     # External client with session cookie now accesses SPA & API seamlessly
     r_authed_home = ext_client.get("https://cue.home-nas.com/")
     assert r_authed_home.status_code == 200
-    assert "想看电影？Cue 一下就好" in r_authed_home.text
+    assert "想看电影？X_Cue 一下就好" in r_authed_home.text
 
     r_authed_state = ext_client.get("https://cue.home-nas.com/api/cue/state")
     assert r_authed_state.status_code == 200

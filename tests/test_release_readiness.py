@@ -76,7 +76,7 @@ def test_demo_mode_allows_search_and_blocks_all_private_mutations(tmp_path):
     st = client.get("/api/cue/state").json()
     assert st["demo_mode"] is True
     assert st["mode"] == "magnet"
-    assert st["has_115"] is False
+    assert st["has_xunlei"] is False
 
     sr = client.get("/api/search?q=星际穿越")
     assert sr.status_code == 200
@@ -89,8 +89,8 @@ def test_demo_mode_allows_search_and_blocks_all_private_mutations(tmp_path):
 
     for method, path, payload in [
         ("POST", "/api/cue/douban", {"input": "ahbei", "enabled": True}),
-        ("POST", "/api/cue/mode", {"mode": "115", "setup_done": True}),
-        ("POST", "/api/115/qr/start", {"app": "alipaymini"}),
+        ("POST", "/api/cue/mode", {"mode": "xunlei", "setup_done": True}),
+        ("DELETE", "/api/cue/xunlei", None),
         ("POST", "/api/connections", {"name": "x", "kind": "json", "config": {"url": "https://a.com"}}),
         ("POST", "/api/tasks", {"resource_id": rid}),
     ]:
@@ -229,13 +229,13 @@ def test_deleting_or_cancelling_task_releases_watchlist_and_promotes_ready_magne
     store = app.state.store
     engine = app.state.engine
     drive = store.save_connection(
-        {"name": "115", "kind": "p115", "config": {"cookie": "UID=1_A_1", "root": "/Cue影音"}}
+        {"name": "飞牛迅雷", "kind": "xunlei", "config": {"cookie": "UID=1_A_1", "root": "/Cue影音"}}
     )
     sub = store.save_subscription({"name": "豆瓣", "user_id": "u1", "statuses": ["wish"], "initialized": True})
     engine.ingest(sub["id"], [{"subject_id": "100", "title": "星际穿越", "year": 2014}])
     wl = store.watchlist()[0]
 
-    # Simulate ready_magnet promoted when switching to 115
+    # Simulate ready_magnet promoted when switching to Xunlei
     mag = "magnet:?xt=urn:btih:" + "4d" * 20
     with store.db() as db:
         db.execute("UPDATE watchlist SET status='ready_magnet', best_magnet=? WHERE id=?", (mag, wl["id"]))
@@ -252,7 +252,7 @@ def test_deleting_or_cancelling_task_releases_watchlist_and_promotes_ready_magne
 
 def test_windows_scripts_are_pure_ascii_bom_free_and_crlf():
     root = Path(__file__).resolve().parents[1]
-    for rel in ("scripts/install.ps1", "scripts/Cue-Windows.bat"):
+    for rel in ("scripts/install.ps1", "scripts/X_Cue-Windows.bat"):
         raw = (root / rel).read_bytes()
         assert not raw.startswith(b"\xef\xbb\xbf"), f"{rel} must not contain UTF-8 BOM"
         assert all(b < 128 for b in raw), f"{rel} must be pure ASCII for PS 5.1 & cmd.exe safety"

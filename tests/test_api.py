@@ -29,7 +29,7 @@ def test_import_search_download_and_secret_redaction(tmp_path):
         json={
             "name": "CD2",
             "kind": "cd2",
-            "config": {"url": "http://localhost:19798", "token": "never-return-this", "root": "/115/Movies"},
+            "config": {"url": "http://localhost:19798", "token": "never-return-this", "root": "/media/Movies"},
         },
     )
     assert conn.status_code == 200
@@ -65,8 +65,8 @@ def test_subscription_does_not_allow_client_to_set_baseline(tmp_path):
 def test_browser_page_contains_real_application_shell(tmp_path):
     c, _ = app(tmp_path)
     html = c.get("/").text
-    assert "<title>Cue" in html
-    assert "想看电影？Cue 一下就好" in html
+    assert "<title>X_Cue" in html
+    assert "想看电影？X_Cue 一下就好" in html
     assert "/static/app.js" in html
     assert c.get("/static/app.js").status_code == 200
     poster = c.get("/static/posters/dune2.jpg")
@@ -103,10 +103,10 @@ def test_uncertain_task_requires_explicit_confirmation_to_retry(tmp_path):
 
 def test_library_browses_existing_files_within_configured_root(tmp_path, monkeypatch):
     c, _ = app(tmp_path)
-    root = "/115/Movies"
+    root = "/media/Movies"
     conn = c.post(
         "/api/connections",
-        json={"name": "My 115", "kind": "cd2", "config": {"url": "http://localhost:19798", "root": root}},
+        json={"name": "My CD2", "kind": "cd2", "config": {"url": "http://localhost:19798", "root": root}},
     ).json()
     calls = []
 
@@ -128,9 +128,9 @@ def test_library_browses_existing_files_within_configured_root(tmp_path, monkeyp
     assert response.json()["items"][0]["name"] == "Example.mkv"
     assert calls == [root]
     assert (
-        c.get(url, params={"connection_id": conn["id"], "path": "/115/Movies/../Secrets"}).status_code == 400
+        c.get(url, params={"connection_id": conn["id"], "path": "/media/Movies/../Secrets"}).status_code == 400
     )
-    assert c.get(url, params={"connection_id": conn["id"], "path": "/115/Movies-other"}).status_code == 400
+    assert c.get(url, params={"connection_id": conn["id"], "path": "/media/Movies-other"}).status_code == 400
     assert calls == [root]
 
 
@@ -150,14 +150,14 @@ def test_subscription_update_and_sync_preserve_baseline(tmp_path, monkeypatch):
     assert c.get("/api/tasks").json() == []
 
 
-def test_download_automatically_uses_only_enabled_115_connection(tmp_path):
+def test_download_automatically_uses_only_enabled_drive_connection(tmp_path):
     c, _ = app(tmp_path)
     conn = c.post(
         "/api/connections",
         json={
-            "name": "My 115",
+            "name": "My CD2",
             "kind": "cd2",
-            "config": {"url": "http://localhost:19798", "root": "/115/Movies"},
+            "config": {"url": "http://localhost:19798", "root": "/media/Movies"},
         },
     ).json()
     item = c.post(

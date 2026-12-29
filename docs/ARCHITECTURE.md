@@ -10,7 +10,7 @@ SQLite store + encrypted connections
 Single scheduler / durable task state machine
       |
 Source adapters          Downloader adapter
-AList / JSON / import    CD2 gRPC -> user's 115
+AList / JSON / import    Xunlei LocalNas (official NAS client) / optional CD2 gRPC
       |
 Public Douban watchlist -> baseline -> incremental watchlist -> search queue
 ```
@@ -22,7 +22,8 @@ directory. Do not start Uvicorn with multiple workers against one data directory
 
 Tasks are unique by `(info_hash, downloader_id)`. Claiming uses a SQLite immediate
 transaction before any side effects. Submission ambiguity is retained rather than
-retried. Remote completion and nonempty media file evidence are stored separately.
+retried. Xunlei completion is taken from the official task phase (`PHASE_TYPE_COMPLETE`)
+and `params.real_path`; legacy CD2 completion still requires media file evidence.
 Initial Douban ingestion and baseline flag update share a transaction.
 
 Connection configuration is Fernet-encrypted as one value. The 0600 master key
@@ -42,7 +43,7 @@ isolated protocol tests and explicit secret-redaction handling.
 
 ## Release roadmap
 
-0.1 is the conservative vertical slice. Separate future work: configurable quality
+The Cue lineage started with a conservative vertical slice. Separate future work: configurable quality
 profiles, season/episode identity, TMDB metadata, notifications, external library
-scan, direct 115 authorization, richer connection diagnostics, authenticated
+scan, richer connection diagnostics, authenticated
 multi-user operation. None is represented as already implemented.

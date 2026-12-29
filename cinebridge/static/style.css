@@ -1,4 +1,4 @@
-/* Cue 2.0 · 120Hz 弹簧与三段式编舞 Cover Flow + 全画幅渐黑印字 + 克制薄玻璃 */
+/* X_Cue (based on Cue 2.0) · 120Hz 弹簧与三段式编舞 Cover Flow + 全画幅渐黑印字 + 克制薄玻璃 */
 
 :root {
   --font: "Source Han Sans SC", "思源黑体", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -1347,103 +1347,6 @@ dialog::backdrop {
   margin-top: 0;
 }
 
-/* ---------- 115 扫码与目录选择 ---------- */
-
-.qr-panel {
-  margin-top: 14px;
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-
-.qr-frame {
-  position: relative;
-  overflow: hidden;
-  width: 152px;
-  height: 152px;
-  border-radius: 14px;
-  background: #ffffff;
-  padding: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.qr-expired-mask {
-  position: absolute;
-  inset: 0;
-  border: 0;
-  width: 100%;
-  height: 100%;
-  padding: 10px;
-  background: rgba(16, 16, 20, 0.78);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
-  color: #ffffff;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  cursor: pointer;
-  text-align: center;
-}
-
-.qr-expired-title {
-  font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.8);
-}
-
-.qr-expired-btn {
-  padding: 4px 11px;
-  border-radius: 980px;
-  background: var(--blue);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.qr-channel-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.qr-channel-select {
-  min-height: 32px;
-  padding: 4px 10px;
-  font-size: 12.5px;
-  width: auto;
-  max-width: 100%;
-}
-
-.qr-img {
-  width: 132px;
-  height: 132px;
-  display: block;
-}
-
-.qr-info {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-.qr-status {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-strong);
-  margin-bottom: 5px;
-}
-
-.qr-hint {
-  font-size: 12.5px;
-  color: var(--ink-soft);
-  margin-bottom: 10px;
-}
-
 .connected-bar {
   display: flex;
   align-items: center;
@@ -1463,54 +1366,6 @@ dialog::backdrop {
   font-size: 14px;
   font-weight: 500;
   color: var(--ink-strong);
-}
-
-.folder-picker {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--divider);
-}
-
-.folder-list {
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
-  max-height: 180px;
-  overflow-y: auto;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.28);
-}
-
-.folder-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 13px;
-  border-bottom: 1px solid var(--divider);
-  font-size: 13px;
-}
-
-.folder-item:last-child {
-  border-bottom: 0;
-}
-
-.folder-name-btn {
-  border: 0;
-  background: transparent;
-  color: var(--ink-strong);
-  cursor: pointer;
-  padding: 0;
-  text-align: left;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.folder-name-btn:hover {
-  color: #7cc0ff;
 }
 
 /* ---------- 高级折叠抽屉与两步引导 ---------- */

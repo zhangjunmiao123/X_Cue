@@ -1,7 +1,7 @@
 appname                    = cue
 version                    = __FPK_VERSION__
-display_name               = Cue
-desc                       = <strong>标记想看，4K 自动进网盘</strong><br>Cue 是运行在飞牛 NAS 上的自动化搜片与豆瓣追更工具。无需折腾下载器、保种或复杂订阅规则，装好就能用。<br><br><strong>115 扫码直连，免装 CloudDrive2</strong><br>打开网页用 115 App 扫码即可把离线任务直接投递到指定网盘目录；已有 CD2 挂载或习惯手动复制磁力链接，也可按需切换。<br><br><strong>豆瓣想看自动追更</strong><br>填入豆瓣主页或 ID，在手机豆瓣点下「想看」，后台自动挑选带中文字幕的 4K 高码率片源推入网盘；院线新片暂无资源时会安静等待流媒体上线后自动补齐。<br><br><strong>iPhone 侧键识屏入库</strong><br>内置 iOS 快捷指令，刷到影视推荐截图时按一下侧键即可识别片名并交由 NAS 自动搜片入库。
+display_name               = X_Cue
+desc                       = <strong>基于 Cue 的飞牛迅雷改版</strong><br>X_Cue 是运行在飞牛 NAS 上的自动化搜片与豆瓣追更工具，原 Cue 的 115 接入已替换为官方迅雷 NAS 客户端（LocalNas）。<br><br><strong>迅雷下载</strong><br>在设置中填写官方迅雷本机地址并保存后，搜索结果的“迅雷下载”可直接把磁力提交给 NAS 迅雷；X_Cue 不保存迅雷临时令牌。<br><br><strong>豆瓣想看自动追更</strong><br>填入豆瓣主页或 ID，在手机豆瓣点下「想看」，后台自动挑选带中文字幕的 4K 高码率片源并交给迅雷下载。<br><br><strong>iPhone 侧键识屏</strong><br>沿用 Cue 的 iOS 快捷指令接口，刷到影视推荐截图时按一下侧键即可识别片名并交给 X_Cue 搜片。
 source                     = thirdparty
 platform                   = x86
 maintainer                 = Muki
@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 2.1.0-1 飞牛 fnOS 原生离线安装包，内置 Linux x86_64 完整运行依赖，支持 115 扫码直连、豆瓣想看自动追更与 iPhone 侧键识屏入库。
+changelog                  = 0.1.0 基于 Cue 的迅雷改版源码模板；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
