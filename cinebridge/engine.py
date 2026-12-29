@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from .cd2 import CD2
 from .connectors import (
     AlistSource,
+    DEFAULT_QUALITY_PREF,
     DoubanRateLimitError,
     DoubanSource,
     GatewaySource,
@@ -676,6 +677,7 @@ class Engine:
         drive_ids = {c["id"] for c in drive_conns}
         mode = self.store.get_setting("mode", "") or ("xunlei" if drive_conns else "magnet")
         magnet_mode = mode == "magnet"
+        quality_pref = self.store.get_setting("quality_pref", "") or DEFAULT_QUALITY_PREF
         for item in self.store.watchlist():
             if self.stop_event.is_set():
                 break
@@ -693,7 +695,11 @@ class Engine:
             had_error = bool(search_res.get("errors")) and not items_found
             short_retry_ts = now - 6 * 3600 + 180
             candidate = choose_candidate(
-                item["title"], item["year"], items_found, allow_single_episode=False
+                item["title"],
+                item["year"],
+                items_found,
+                allow_single_episode=False,
+                quality_pref=quality_pref,
             )
             cur_wl = self.store.watchlist_item(item["id"])
             cur_sub = self.store.subscription(item["subscription_id"])

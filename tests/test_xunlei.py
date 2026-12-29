@@ -724,6 +724,9 @@ def test_frontend_uses_xunlei_download_instead_of_local_downloader():
     assert 'data-tab="xunlei"' in js
     assert 'data-action="xunlei-task-delete"' in js
     assert 'data-action="xunlei-tasks-refresh"' in js
+    assert 'action === "close-dialog"' in js
+    assert 'id="settings-quality-pref"' in js
+    assert "/api/cue/quality" in js
     assert "下载器打开" not in js
     assert "open-magnet" not in js
     assert "/api/115/" not in js

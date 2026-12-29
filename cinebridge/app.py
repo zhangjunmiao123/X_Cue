@@ -23,6 +23,7 @@ from starlette.requests import ClientDisconnect
 from . import __version__
 from .cd2 import CD2
 from .connectors import (
+    DEFAULT_QUALITY_PREF,
     _split_bilingual_segment,
     choose_candidate,
     extract_douban_user_id,
@@ -395,6 +396,10 @@ class Connection(Model):
 class CueModeBody(Model):
     mode: Literal["xunlei", "magnet"]
     setup_done: bool = True
+
+
+class CueQualityBody(Model):
+    quality_pref: Literal["auto", "1080p", "1080p_only"]
 
 
 class CueDoubanBody(Model):
@@ -1407,6 +1412,7 @@ def create_app(
                 "remote_password_enabled": False,
                 "is_external_request": False,
                 "mode": "magnet",
+                "quality_pref": DEFAULT_QUALITY_PREF,
                 "setup_done": True,
                 "has_xunlei": False,
                 "has_source": has_source,
@@ -1440,6 +1446,7 @@ def create_app(
             "remote_password_enabled": store.has_remote_password(),
             "is_external_request": _is_external,
             "mode": mode or ("xunlei" if drive else "magnet"),
+            "quality_pref": store.get_setting("quality_pref", "") or DEFAULT_QUALITY_PREF,
             "setup_done": setup_done,
             "has_xunlei": bool(drive and drive.get("kind") == "xunlei"),
             "has_source": has_source,
@@ -1515,6 +1522,22 @@ def create_app(
                 store.save_subscription(sub)
         if promote_drive_id:
             engine.promote_ready_magnets_to_drive(promote_drive_id)
+            engine.trigger_search_async()
+        return cue_state(request)
+
+    @app.post("/api/cue/quality")
+    def cue_set_quality(body: CueQualityBody, request: Request):
+        _guard_demo()
+        changed = False
+        with engine.lock:
+            current = store.get_setting("quality_pref", "") or DEFAULT_QUALITY_PREF
+            if current != body.quality_pref:
+                store.set_setting("quality_pref", body.quality_pref)
+                # 让仍处于等待中的片单立即按新画质偏好重新选片，而不是等下一轮 6 小时节流。
+                with store.write_db() as db:
+                    db.execute("UPDATE watchlist SET last_search=0 WHERE status='waiting'")
+                changed = True
+        if changed:
             engine.trigger_search_async()
         return cue_state(request)
 
@@ -1651,6 +1674,9 @@ def create_app(
             chosen = None
             matched_query = ""
             last_err = ""
+            quality_pref = DEFAULT_QUALITY_PREF if is_demo else (
+                store.get_setting("quality_pref", "") or DEFAULT_QUALITY_PREF
+            )
             for cand in cands:
                 res = engine.search(cand)
                 items = res.get("items") or []
@@ -1658,7 +1684,7 @@ def create_app(
                     if res.get("errors"):
                         last_err = res["errors"][0].get("message") or ""
                     continue
-                strict = choose_candidate(cand, None, items)
+                strict = choose_candidate(cand, None, items, quality_pref=quality_pref)
                 if strict:
                     chosen = strict
                     matched_query = cand

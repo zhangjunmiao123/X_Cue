@@ -1056,13 +1056,26 @@ def _candidate_matches(title: str, year: int | None, r: dict) -> bool:
     return False
 
 
-def choose_candidate(title, year, candidates, allow_single_episode: bool = True):
+QUALITY_PREFS = ("auto", "1080p", "1080p_only")
+DEFAULT_QUALITY_PREF = "1080p"
+
+
+def choose_candidate(
+    title,
+    year,
+    candidates,
+    allow_single_episode: bool = True,
+    quality_pref: str = "auto",
+):
+    quality_pref = quality_pref if quality_pref in QUALITY_PREFS else "auto"
     eligible = [
         r
         for r in candidates
         if _candidate_matches(title, year, r)
         and (allow_single_episode or not _is_single_episode(f"{r.get('name', '')} {r.get('title', '')}"))
     ]
+    if quality_pref == "1080p_only":
+        eligible = [r for r in eligible if _extract_resolution(r) == 1080]
     if not eligible:
         return None
 
@@ -1071,6 +1084,9 @@ def choose_candidate(title, year, candidates, allow_single_episode: bool = True)
         not_raw_disc = not _is_raw_disc(name)
         not_single_ep = not _is_single_episode(name)
         res = _extract_resolution(r)
+        # 1080P 优先时先避免剧集单集，再把 1080P 提到原盘降权之前；
+        # 没有 1080P 时仍按分辨率回落，只有 1080p_only 才会拒绝其他分辨率。
+        prefer_1080 = 1 if (quality_pref == "1080p" and res == 1080) else 0
         r_year = r.get("year")
         exact_year = (int(r_year) == int(year)) if (year and r_year) else False
         has_cn_sub = bool(re.search(r"中字|中文字幕|简繁|双语|国英|国粤|特效字幕", name))
@@ -1078,7 +1094,10 @@ def choose_candidate(title, year, candidates, allow_single_episode: bool = True)
         sz = _extract_size_bytes(r)
         # 单文件 4K 倾向合理高码率体积（4GB~65GB 优先于超大或未知 0 字节）
         reasonable_size = 1 if (4 * 1024**3 <= sz <= 65 * 1024**3) else (0 if sz > 0 else -1)
-        return (not_raw_disc, not_single_ep, res, exact_year, has_cn_sub, has_hdr_dv, reasonable_size, sz)
+        tail = (res, exact_year, has_cn_sub, has_hdr_dv, reasonable_size, sz)
+        if quality_pref == "1080p":
+            return (not_single_ep, prefer_1080, not_raw_disc) + tail
+        return (not_raw_disc, not_single_ep) + tail
 
     return max(eligible, key=rank_key)
 

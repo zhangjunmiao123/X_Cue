@@ -3406,6 +3406,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
                 }`
               : "迅雷尚未提供可用目录 ID；请先在官方迅雷中下载过一次到目标目录。留空则使用迅雷默认目录。";
     const isXunlei = state.settingsMode === "xunlei";
+    const qualityPref = d.quality_pref || "1080p";
     const sources = (d.connections || []).filter((c) => c.kind !== "xunlei" && c.kind !== "cd2");
     const cd2s = (d.connections || []).filter((c) => c.kind === "cd2");
     const baselineCount = (d.watchlist || []).filter(
@@ -3557,6 +3558,15 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           <div class="segmented" role="tablist" aria-label="影片去向">
             <button type="button" role="tab" aria-selected="${isXunlei}" class="${isXunlei ? "active" : ""}" data-action="settings-mode" data-mode="xunlei">迅雷自动下载</button>
             <button type="button" role="tab" aria-selected="${!isXunlei}" class="${!isXunlei ? "active" : ""}" data-action="settings-mode" data-mode="magnet">纯复制磁力</button>
+          </div>
+          <div class="stack" style="margin-top:12px;">
+            <label class="field-label" for="settings-quality-pref">自动选片清晰度</label>
+            <select id="settings-quality-pref" class="select">
+              <option value="auto" ${qualityPref === "auto" ? "selected" : ""}>最高画质优先（4K 优先）</option>
+              <option value="1080p" ${qualityPref === "1080p" ? "selected" : ""}>1080P 优先（无 1080P 时回落）</option>
+              <option value="1080p_only" ${qualityPref === "1080p_only" ? "selected" : ""}>仅 1080P（没有就继续等待）</option>
+            </select>
+            <p class="help">只影响豆瓣自动追更和 iPhone 识屏自动入库；手动搜索仍会列出全部清晰度，点哪条就下哪条。</p>
           </div>
           ${modeSection}
         </section>
@@ -4145,6 +4155,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           const startIdx = wrapIndex(savedIdx !== undefined ? savedIdx : fallbackIdx, nextItems.length);
           startChoreography("switch", startIdx);
         }
+      } else if (action === "close-dialog") {
+        closeDialog();
       } else if (action === "close-drawer") {
         closeDrawer();
       } else if (action === "back-to-sheet") {
@@ -4828,6 +4840,23 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
   });
 
   document.addEventListener("change", async (e) => {
+    if (e.target.id === "settings-quality-pref") {
+      const el = e.target;
+      const previous = state.data?.quality_pref || "1080p";
+      el.disabled = true;
+      try {
+        await api("/api/cue/quality", { method: "POST", body: { quality_pref: el.value } });
+        await loadState({ silent: true });
+        refreshLiveSurfaces();
+        showToast("已保存自动选片清晰度");
+      } catch (err) {
+        el.value = previous;
+        showToast(sanitizeUserErrorMessage(err, "清晰度设置保存失败"));
+      } finally {
+        if (el.isConnected) el.disabled = false;
+      }
+      return;
+    }
     if (e.target.id === "import-client-json") {
       const file = e.target.files?.[0];
       if (!file) return;

@@ -108,6 +108,124 @@ def test_choose_candidate_real_world_releases_and_anti_mismatch():
     assert choose_candidate("我变美的那夏天 第一季", 2022, [s2_cand]) is None
 
 
+def test_choose_candidate_quality_preferences():
+    c4k = {
+        "title": "沙丘2 Dune Part Two",
+        "name": "沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.H265",
+        "year": 2024,
+        "resolution": 2160,
+        "size": 20 * 1024**3,
+    }
+    c1080 = {
+        "title": "沙丘2 Dune Part Two",
+        "name": "沙丘2.Dune.Part.Two.2024.1080p.WEB-DL.H264",
+        "year": 2024,
+        "resolution": 1080,
+        "size": 8 * 1024**3,
+    }
+    c720 = {
+        "title": "沙丘2 Dune Part Two",
+        "name": "沙丘2.Dune.Part.Two.2024.720p.WEB-DL.H264",
+        "year": 2024,
+        "resolution": 720,
+        "size": 2 * 1024**3,
+    }
+    c1080_raw = {
+        "title": "沙丘2 Dune Part Two",
+        "name": "沙丘2.Dune.Part.Two.2024.1080p.BluRay.BDMV",
+        "year": 2024,
+        "resolution": 1080,
+        "size": 40 * 1024**3,
+    }
+
+    assert choose_candidate("沙丘2", 2024, [c1080, c4k], quality_pref="auto") is c4k
+    assert choose_candidate("沙丘2", 2024, [c4k, c1080], quality_pref="1080p") is c1080
+    assert choose_candidate("沙丘2", 2024, [c4k, c1080], quality_pref="1080p_only") is c1080
+    assert choose_candidate("沙丘2", 2024, [c4k, c1080_raw], quality_pref="1080p") is c1080_raw
+    # 1080P 优先在缺少 1080P 时回落；仅 1080P 则在缺少时返回 None 继续等待。
+    assert choose_candidate("沙丘2", 2024, [c4k], quality_pref="1080p") is c4k
+    assert choose_candidate("沙丘2", 2024, [c4k, c720], quality_pref="1080p") is c4k
+    assert choose_candidate("沙丘2", 2024, [c4k], quality_pref="1080p_only") is None
+
+
+def test_quality_preference_api_and_state(tmp_path):
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    client = TestClient(app)
+    store = app.state.store
+
+    assert client.get("/api/cue/state").json()["quality_pref"] == "1080p"
+
+    response = client.post("/api/cue/quality", json={"quality_pref": "1080p_only"})
+    assert response.status_code == 200
+    assert response.json()["quality_pref"] == "1080p_only"
+    assert store.get_setting("quality_pref") == "1080p_only"
+    assert client.post("/api/cue/quality", json={"quality_pref": "bogus"}).status_code == 422
+
+
+def test_watchlist_auto_selection_uses_quality_preference(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.set_setting("mode", "magnet")
+    sub = store.save_subscription(
+        {
+            "name": "豆瓣想看",
+            "user_id": "quality-tester",
+            "statuses": ["wish"],
+            "import_history": True,
+            "enabled": True,
+        }
+    )
+    engine = Engine(store)
+    engine.ingest(sub["id"], [{"subject_id": "1", "title": "沙丘2", "year": 2024}])
+    c4k = {
+        "id": "c4k",
+        "title": "沙丘2 Dune Part Two",
+        "name": "沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.H265",
+        "year": 2024,
+        "resolution": 2160,
+        "size": 20 * 1024**3,
+        "magnet": MAG_A,
+    }
+    c1080 = {
+        "id": "c1080",
+        "title": "沙丘2 Dune Part Two",
+        "name": "沙丘2.Dune.Part.Two.2024.1080p.WEB-DL.H264",
+        "year": 2024,
+        "resolution": 1080,
+        "size": 8 * 1024**3,
+        "magnet": MAG_B,
+    }
+    monkeypatch.setattr(engine, "search", lambda title: {"items": [c4k, c1080], "errors": []})
+    monkeypatch.setattr(engine, "resolve", lambda rid: c4k["magnet"] if rid == "c4k" else c1080["magnet"])
+
+    # 未显式配置时使用 1080P 优先的新默认值。
+    engine.search_waiting()
+    wl = store.watchlist()[0]
+    assert wl["status"] == "ready_magnet"
+    assert wl["best_resolution"] == 1080
+
+    # 切到最高画质优先后，等待中的同一片单重新选片为 4K。
+    store.set_setting("quality_pref", "auto")
+    with store.write_db() as db:
+        db.execute("UPDATE watchlist SET status='waiting', last_search=0 WHERE id=?", (wl["id"],))
+    engine.search_waiting()
+    wl = store.watchlist()[0]
+    assert wl["status"] == "ready_magnet"
+    assert wl["best_resolution"] == 2160
+
+    # 仅 1080P 时，如果只剩 4K 候选则保持等待，不悄悄回落到 4K。
+    store.set_setting("quality_pref", "1080p_only")
+    with store.write_db() as db:
+        db.execute(
+            "UPDATE watchlist SET status='waiting', best_magnet='', best_resolution=0, last_search=0 WHERE id=?",
+            (wl["id"],),
+        )
+    monkeypatch.setattr(engine, "search", lambda title: {"items": [c4k], "errors": []})
+    engine.search_waiting()
+    wl = store.watchlist()[0]
+    assert wl["status"] == "waiting"
+    assert not wl["best_magnet"]
+
+
 def test_douban_user_id_dots_app_share_and_shortlink():
     # 带点号个性域名绝不被截断
     assert extract_douban_user_id("https://www.douban.com/people/my.name/") == "my.name"
