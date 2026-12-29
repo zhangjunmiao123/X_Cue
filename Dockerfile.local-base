@@ -1,0 +1,19 @@
+# Alternative build for environments where Docker Hub is unavailable but the
+# upstream Cue image is already present locally. It reuses the Python 3.13
+# runtime and third-party dependencies from that image, replaces the whole
+# application package, and removes the old 115 adapter and package metadata.
+ARG BASE_IMAGE=cue.mukicheung.com/mukicheung/cue:latest
+FROM ${BASE_IMAGE}
+LABEL org.opencontainers.image.title="X_Cue" org.opencontainers.image.description="Cue-derived self-hosted media automation with Xunlei NAS downloads"
+
+USER root
+WORKDIR /app
+RUN rm -rf /app/cinebridge /app/cinebridge.egg-info /app/build
+COPY pyproject.toml ./
+COPY cinebridge ./cinebridge
+RUN SITE="$(python -c 'import site; print(site.getsitepackages()[0])')" \
+    && rm -rf "$SITE/cinebridge" "$SITE"/cinebridge-*.dist-info "$SITE"/cinebridge-*.egg-info \
+    && cp -a /app/cinebridge "$SITE/cinebridge" \
+    && chmod -R a+rX /app/cinebridge "$SITE/cinebridge"
+
+USER cinebridge

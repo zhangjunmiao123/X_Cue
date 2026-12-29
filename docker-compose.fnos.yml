@@ -3,13 +3,21 @@
 # 该配置默认监听 8767，避免和已有的 Cue（8766）冲突；如 8767 被占用，修改 command 中的端口。
 services:
   x-cue:
-    build: .
+    build:
+      context: .
+      dockerfile: ${X_CUE_DOCKERFILE:-Dockerfile}
     image: x-cue:local
     container_name: x-cue
     init: true
     restart: unless-stopped
     network_mode: host
     command: ["cinebridge", "serve", "--host", "0.0.0.0", "--port", "8767"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8767/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     environment:
       - TZ=Asia/Shanghai
     volumes:

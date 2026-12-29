@@ -53,6 +53,14 @@ http://<你的 NAS 局域网 IP>:8767
 
 如果你的 8767 已被占用，修改 `docker-compose.fnos.yml` 里的 `--port 8767` 与 `command` 后重启。若你的迅雷本机端口不是 23754，可查看迅雷数据目录下的 `pan-xunlei-com.port`，或向官方迅雷页面确认。
 
+如果 Docker Hub 无法拉取 `python:3.13-slim`，但本机已经通过 Cue 留有 `cue.mukicheung.com/mukicheung/cue:latest` 镜像，可以用它作为 Python 运行时回退构建：
+
+```bash
+X_CUE_DOCKERFILE=Dockerfile.local-base docker compose -f docker-compose.fnos.yml up -d --build
+```
+
+该回退文件会删除旧 Cue 镜像中的应用代码与包元数据，再复制 X_Cue 源码，因此最终运行的镜像不包含 115 适配器；它只复用 Python 3.13 和第三方依赖。
+
 ### 3. 在 X_Cue 中连接迅雷
 
 1. 打开右上角 **设置 → 影片去向 → 迅雷自动下载**；
