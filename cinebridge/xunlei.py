@@ -126,7 +126,7 @@ class XunleiDirect:
         params: dict | None = None,
         body: dict | None = None,
         retry_auth: bool = True,
-    ) -> dict:
+    ) -> dict | list:
         response = self._send(method, path, params=params, body=body)
         if response.status_code in (401, 403) and retry_auth:
             self._token = ""
@@ -146,17 +146,18 @@ class XunleiDirect:
             raise XunleiAuthError(
                 "迅雷本机接口没有返回 JSON，可能登录态已失效或地址并非官方迅雷的本地页面"
             ) from None
-        if not isinstance(obj, dict):
+        if not isinstance(obj, (dict, list)):
             raise ValueError("迅雷接口返回格式异常")
-        api_error = obj.get("error") or obj.get("error_description") or obj.get("errmsg")
-        if api_error:
-            detail = _short_text(api_error)
-            lowered = detail.lower()
-            if "token" in lowered or "auth" in lowered or "login" in lowered:
-                raise XunleiAuthError("迅雷本机接口鉴权失败，请在官方迅雷客户端确认已登录后重试")
-            if "captcha" in lowered:
-                raise XunleiAuthError("迅雷要求网页验证，请先在官方迅雷客户端完成验证后重试")
-            raise ValueError(f"迅雷接口返回错误：{detail}")
+        if isinstance(obj, dict):
+            api_error = obj.get("error") or obj.get("error_description") or obj.get("errmsg")
+            if api_error:
+                detail = _short_text(api_error)
+                lowered = detail.lower()
+                if "token" in lowered or "auth" in lowered or "login" in lowered:
+                    raise XunleiAuthError("迅雷本机接口鉴权失败，请在官方迅雷客户端确认已登录后重试")
+                if "captcha" in lowered:
+                    raise XunleiAuthError("迅雷要求网页验证，请先在官方迅雷客户端完成验证后重试")
+                raise ValueError(f"迅雷接口返回错误：{detail}")
         return obj
 
     def device_info(self) -> dict:
@@ -218,31 +219,52 @@ class XunleiDirect:
                         break
         return paths
 
-    def _resolved_download_path(self, info: dict) -> str:
-        """Return the configured Xunlei download folder, canonicalized from device info."""
+    def _resolve_download_folder(self, info: dict) -> tuple[str, str] | None:
+        """Resolve a configured download folder to (matched path, folder ID).
+
+        Xunlei ignores a bare ``parent_folder_path`` for local download tasks and
+        falls back to its default directory. The folder ID is exposed by the
+        official client's download-path history, so require both values.
+        """
         requested = str(self.config.get("download_path") or "").strip()
         if not requested:
-            return ""
+            return None
         if "\\" in requested or ".." in requested.split("/") or not requested.startswith("/"):
             raise ValueError("迅雷下载目录须为绝对路径")
         wanted = requested.rstrip("/") or "/"
-        for path in self._download_paths(info):
-            if (path.rstrip("/") or "/") == wanted:
-                return path
-        raise ValueError("迅雷客户端未配置该下载目录，请先在官方迅雷客户端中添加或确认")
+        matched = next(
+            (path for path in self._download_paths(info) if (path.rstrip("/") or "/") == wanted),
+            None,
+        )
+        if matched is None:
+            raise ValueError("迅雷客户端未配置该下载目录，请先在官方迅雷客户端中添加或确认")
+        rows = self._request("GET", "device/download_paths")
+        if not isinstance(rows, list):
+            raise ValueError("迅雷下载目录列表格式异常")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            row_path = str(row.get("RealPath") or "").strip()
+            if (row_path.rstrip("/") or "/") != wanted:
+                continue
+            folder_id = str(row.get("Id") or "").strip()
+            if folder_id:
+                return matched, folder_id
+        raise ValueError("迅雷尚未返回该下载目录的 ID，请先在官方迅雷客户端中下载一次到该目录")
 
     def user_info(self) -> dict:
         info = self.device_info()
         quota = self._quota_info()
         user = info.get("user") if isinstance(info.get("user"), dict) else {}
         account = _short_text(user.get("name")) or _short_text(self.config.get("account")) or "我的迅雷"
+        folder = self._resolve_download_folder(info)
         return {
             "ok": True,
             "account": account,
             "device": quota["device"],
             "is_connected": True,
             "downloads": self._download_paths(info),
-            "download_path": self._resolved_download_path(info),
+            "download_path": folder[0] if folder else "",
             "privilege": quota["privilege"],
             "quota_limit": quota["limit"],
             "quota_usage": quota["usage"],
@@ -310,7 +332,7 @@ class XunleiDirect:
         # Xunlei downloads into the folder configured in the official client; `folder`
         # is the Cue-side grouping label and is deliberately not sent as a cloud path.
         info = self.device_info()
-        self._resolved_download_path(info)
+        self._resolve_download_folder(info)
         return ""
 
     def submit(self, magnet: str, folder: str) -> None:
@@ -336,9 +358,10 @@ class XunleiDirect:
                 "total_file_count": "1",
             },
         }
-        download_path = self._resolved_download_path(info)
-        if download_path:
-            payload["params"]["parent_folder_path"] = download_path
+        folder = self._resolve_download_folder(info)
+        if folder:
+            payload["params"]["parent_folder_id"] = folder[1]
+            payload["params"]["parent_folder_path"] = folder[0]
         obj = self._request("POST", "drive/v1/task", body=payload)
         if not isinstance(obj.get("task"), dict):
             raise ValueError("迅雷没有返回已创建的下载任务，请检查客户端状态")

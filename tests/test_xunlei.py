@@ -131,9 +131,10 @@ def test_xunlei_submit_is_idempotent_and_polls_task_phase():
     assert done["files"] == ["/var/apps/xunlei/shares/downloads/沙丘2.mkv"]
 
 
-def test_xunlei_submit_uses_configured_download_path_without_a_folder_id():
+def test_xunlei_submit_uses_configured_download_path_with_folder_id():
     captured = {}
     expected_path = "/vol2/1000/【电影】/"
+    folder_id = "folder-123456"
     info = _device_info()
     info["downloads"] = [["", "/var/apps/xunlei/shares/downloads/"], ["", expected_path]]
 
@@ -147,6 +148,8 @@ def test_xunlei_submit_uses_configured_download_path_without_a_folder_id():
                 200,
                 json={"quotas": {"CREATE_USER_DOWNLOAD_TASK_LIMIT_INTERNAL": {"limit": -1}}},
             )
+        if request.url.path == "/device/download_paths":
+            return httpx.Response(200, json=[{"RealPath": expected_path, "Id": folder_id}])
         if request.url.path == "/drive/v1/tasks" and request.method == "GET":
             return httpx.Response(200, json={"tasks": [], "next_page_token": ""})
         if request.url.path == "/drive/v1/task" and request.method == "POST":
@@ -161,7 +164,7 @@ def test_xunlei_submit_uses_configured_download_path_without_a_folder_id():
     assert adapter.user_info()["download_path"] == expected_path
     adapter.submit(MAGNET, "/沙丘2 2024 [a1a1a1a1]")
     assert captured["params"]["parent_folder_path"] == expected_path
-    assert "parent_folder_id" not in captured["params"]
+    assert captured["params"]["parent_folder_id"] == folder_id
 
     bad = XunleiDirect(
         {"url": "http://nas.local:23754", "download_path": "/not/exist/"},
@@ -169,6 +172,22 @@ def test_xunlei_submit_uses_configured_download_path_without_a_folder_id():
     )
     with pytest.raises(ValueError, match="未配置该下载目录"):
         bad.prepare("/")
+
+    def no_id_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return _page()
+        if request.url.path == "/device/info":
+            return httpx.Response(200, json=info)
+        if request.url.path == "/device/download_paths":
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    no_id = XunleiDirect(
+        {"url": "http://nas.local:23754", "download_path": expected_path},
+        http=httpx.Client(transport=httpx.MockTransport(no_id_handler)),
+    )
+    with pytest.raises(ValueError, match="尚未返回该下载目录的 ID"):
+        no_id.prepare("/")
 
 
 def test_xunlei_refreshes_page_token_after_401_and_reports_missing_token():

@@ -70,7 +70,7 @@ X_CUE_DOCKERFILE=Dockerfile.local-base docker compose -f docker-compose.fnos.yml
 5. 连接成功后，搜索结果每条的次要操作是 **迅雷下载**；自动模式下主按钮是 **存迅雷**；
 6. 在「飞牛影视」等媒体服务器中把该下载目录加入媒体库。
 
-> X_Cue 的“默认下载目录”只影响 X_Cue 提交的迅雷任务：提交时会把它写入任务参数 `parent_folder_path`，不会修改官方迅雷客户端里的全局默认设置。填写的目录必须已经出现在迅雷客户端的下载目录列表中，否则保存会失败并提示。
+> X_Cue 的“默认下载目录”只影响 X_Cue 提交的迅雷任务：X_Cue 会从迅雷的下载路径历史解析目录 ID，并在提交时同时写入 `parent_folder_id` 和 `parent_folder_path`，不会修改官方迅雷客户端里的全局默认设置。填写的目录必须出现在迅雷客户端的下载目录列表中，并且已在迅雷里使用过（有下载路径记录），否则保存或提交会失败并提示。只传路径而不传目录 ID 会被迅雷忽略并回落到默认下载目录。
 
 > 如果 X_Cue 不在迅雷所在的 NAS 上（例如跑在另一台电脑或普通 bridge 网络容器里），请在设置里填写能访问到官方迅雷本机 API 的地址；默认 `127.0.0.1` 只对同机/host 网络有效。
 
@@ -136,7 +136,7 @@ python -m cinebridge serve --host 0.0.0.0 --port 8767
 | 读取登录态/设备 | `GET /` 页面中的 `uiauth` → `pan-auth`；`GET /device/info` |
 | 账号与配额 | 从设备信息读取账号/设备；`GET /drive/v1/about?with_quotas=...` |
 | 提交任务 | `POST /drive/v1/task`，类型为 `user#download-url`，磁力放在 `params.url` |
-| 默认下载目录 | 连接配置可选 `download_path`；提交时写入 `params.parent_folder_path`，路径必须存在于 `/device/info` 的 downloads 列表 |
+| 默认下载目录 | 连接配置可选 `download_path`；从 `/device/download_paths` 取目录 ID，提交时同时写入 `params.parent_folder_id` 和 `parent_folder_path` |
 | 查询进度 | `GET /drive/v1/tasks`，按 `info_hash` 匹配 `user#download-url` / `user#download` |
 | 去重保护 | 提交前先查询同一 `info_hash`，重试不会重复创建任务 |
 | 删除单任务 | `DELETE /drive/v1/tasks?task_ids=<id>`（适配器提供；界面暂未暴露远端删除） |
