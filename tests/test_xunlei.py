@@ -286,6 +286,8 @@ def test_api_connection_xunlei_validates_tests_and_unbinds(tmp_path, monkeypatch
         def __init__(self, config):
             self.config = dict(config)
             self.base_url = str(config["url"]).rstrip("/")
+            self.auto_category = str(config.get("auto_category") or "").lower() in ("1", "true", "yes", "on")
+            self.min_free_gb = float(config.get("min_free_gb") or 10)
 
         def user_info(self):
             requested = str(self.config.get("download_path") or "").strip()
@@ -324,11 +326,18 @@ def test_api_connection_xunlei_validates_tests_and_unbinds(tmp_path, monkeypatch
             "id": conn["id"],
             "name": "飞牛迅雷",
             "kind": "xunlei",
-            "config": {"url": "http://127.0.0.1:23754", "download_path": "/vol2/1000/【电影】"},
+            "config": {
+                "url": "http://127.0.0.1:23754",
+                "download_path": "/vol2/1000/【电影】",
+                "auto_category": "1",
+                "min_free_gb": "7",
+            },
         },
     )
     assert with_path.status_code == 200
     assert with_path.json()["config"]["download_path"] == "/vol2/1000/【电影】/"
+    assert with_path.json()["config"]["auto_category"] == "1"
+    assert with_path.json()["config"]["min_free_gb"] == "7"
 
     tested = client.post(f"/api/connections/{conn['id']}/test")
     assert tested.status_code == 200
@@ -345,6 +354,104 @@ def test_api_connection_xunlei_validates_tests_and_unbinds(tmp_path, monkeypatch
     assert unbound.status_code == 200
     assert unbound.json()["has_xunlei"] is False
     assert unbound.json()["mode"] == "magnet"
+
+
+def test_api_xunlei_tasks_speed_and_remote_delete(tmp_path, monkeypatch):
+    class FakeRemoteAdapter:
+        progress = 12.0
+
+        def __init__(self, config):
+            self.config = dict(config)
+            self.auto_category = True
+            self.min_free_gb = 10.0
+
+        def download_dirs(self):
+            return [
+                {
+                    "path": "/vol2/1000/【电影】/",
+                    "available": True,
+                    "category": "movie",
+                    "is_root": False,
+                    "free_bytes": 123456789,
+                }
+            ]
+
+        def download_tasks(self):
+            return [
+                {
+                    "id": "remote-1",
+                    "name": "Remote Task",
+                    "type": "user#download-url",
+                    "phase": "PHASE_TYPE_RUNNING",
+                    "status": "downloading",
+                    "progress": self.progress,
+                    "file_size": 1000,
+                    "folder_path": "/vol2/1000/【电影】/",
+                    "real_path": "",
+                    "info_hash": "cd" * 20,
+                    "message": "",
+                    "created_time": 1,
+                    "updated_time": 2,
+                }
+            ]
+
+        def delete_remote_task(self, task_id):
+            if task_id != "remote-1":
+                raise ValueError("迅雷中找不到该下载任务")
+            return {
+                "id": task_id,
+                "name": "Remote Task",
+                "status": "downloading",
+                "info_hash": "cd" * 20,
+            }
+
+        def close(self):
+            pass
+
+    clock = [1000.0]
+    monkeypatch.setattr(app_mod.time, "time", lambda: clock[0])
+    monkeypatch.setattr(app_mod, "XunleiDirect", FakeRemoteAdapter)
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    store = app.state.store
+    conn = store.save_connection(
+        {
+            "id": "x1",
+            "name": "飞牛迅雷",
+            "kind": "xunlei",
+            "config": {
+                "url": "http://127.0.0.1:23754",
+                "download_path": "/vol2/1000/【电影】/",
+                "auto_category": "1",
+                "min_free_gb": "10",
+            },
+        }
+    )
+    local = store.enqueue("Remote Task", "magnet:?xt=urn:btih:" + "cd" * 20, conn["id"], "/")
+    store.update_task(local["id"], status="downloading")
+    client = TestClient(app)
+
+    dirs = client.get("/api/xunlei/download-dirs")
+    assert dirs.status_code == 200
+    assert dirs.json()["auto_category"] is True
+    assert dirs.json()["min_free_gb"] == 10.0
+    assert dirs.json()["dirs"][0]["available"] is True
+
+    first = client.get("/api/xunlei/tasks")
+    assert first.status_code == 200
+    first_task = first.json()["tasks"][0]
+    assert first_task["id"] == "remote-1"
+    assert "speed_bps" in first_task and first_task["speed_bps"] is None
+
+    FakeRemoteAdapter.progress = 32.0
+    clock[0] = 1006.0
+    second = client.get("/api/xunlei/tasks").json()["tasks"][0]
+    assert second["speed_bps"] == 33
+    assert second["eta_seconds"] == 20
+
+    removed = client.delete("/api/xunlei/tasks/remote-1")
+    assert removed.status_code == 200
+    assert removed.json()["cancelled_local"] == 1
+    assert store.task(local["id"])["status"] == "cancelled"
 
 
 def test_engine_marks_xunlei_task_completed_from_remote_phase(tmp_path):
@@ -440,11 +547,183 @@ def test_douban_watchlist_auto_download_enqueues_to_xunlei(tmp_path, monkeypatch
     assert new_wish["task_id"] == tasks[0]["id"]
 
 
+def test_xunlei_auto_category_routes_available_dirs_and_falls_back():
+    movie = "/vol2/1000/【电影】/"
+    anime = "/vol3/1000/【动画】/"
+    tv = "/vol3/1000/【剧集】/"
+    collection = "/vol2/1000/【合辑】/"
+    info = _device_info()
+    info["downloads"] = [
+        {"path": "/var/apps/xunlei/shares/downloads/", "usage": 0, "limit": 0},
+        {"path": movie, "usage": 0, "limit": 0},
+        {"path": anime, "usage": 0, "limit": 0},
+        {"path": tv, "usage": 0, "limit": 0},
+        {"path": collection, "usage": 0, "limit": 0},
+    ]
+    history = [
+        {"RealPath": movie, "Id": "id-movie"},
+        {"RealPath": tv, "Id": "id-tv"},
+        {"RealPath": collection, "Id": "id-collection"},
+    ]
+    captures = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return _page()
+        if request.url.path == "/device/info":
+            return httpx.Response(200, json=info)
+        if request.url.path == "/device/download_paths":
+            return httpx.Response(200, json=history)
+        if request.url.path == "/drive/v1/tasks" and request.method == "GET":
+            return httpx.Response(200, json={"tasks": [], "next_page_token": ""})
+        if request.url.path == "/drive/v1/task" and request.method == "POST":
+            captures.append(json.loads(request.content))
+            return httpx.Response(200, json={"task": {"id": f"task-{len(captures)}"}})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    adapter = XunleiDirect(
+        {
+            "url": "http://nas.local:23754",
+            "download_path": movie,
+            "auto_category": "1",
+            "min_free_gb": "0",
+        },
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    dirs = {row["path"]: row for row in adapter.download_dirs()}
+    assert dirs[movie]["available"] is True
+    assert dirs[tv]["available"] is True
+    assert dirs[collection]["available"] is True
+    assert dirs[anime]["available"] is False
+
+    adapter.submit(MAGNET, "/沙丘2 2024 [a1a1a1a1]")
+    assert captures[-1]["params"]["parent_folder_id"] == "id-movie"
+    assert captures[-1]["params"]["parent_folder_path"] == movie
+
+    adapter.submit(MAGNET, "/Some Show S01E01 [a1a1a1a1]")
+    assert captures[-1]["params"]["parent_folder_id"] == "id-tv"
+    assert captures[-1]["params"]["parent_folder_path"] == tv
+    assert adapter.last_submit_note == ""
+
+    adapter.submit(MAGNET, "/你的名字 动画 [a1a1a1a1]")
+    assert captures[-1]["params"]["parent_folder_path"] == movie
+    assert "默认" in adapter.last_submit_note
+
+    adapter.submit(MAGNET, "/星球大战 合集 [a1a1a1a1]")
+    assert captures[-1]["params"]["parent_folder_id"] == "id-collection"
+    assert captures[-1]["params"]["parent_folder_path"] == collection
+
+
+def test_xunlei_disk_guard_checks_the_selected_directory():
+    movie = "/vol2/1000/【电影】/"
+    info = _device_info()
+    info["downloads"] = [{"path": movie, "usage": 2 * 1024**3, "limit": 10 * 1024**3}]
+    history = [{"RealPath": movie, "Id": "id-movie"}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return _page()
+        if request.url.path == "/device/info":
+            return httpx.Response(200, json=info)
+        if request.url.path == "/device/download_paths":
+            return httpx.Response(200, json=history)
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    too_low = XunleiDirect(
+        {"url": "http://nas.local:23754", "download_path": movie, "min_free_gb": "10"},
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(ValueError, match="剩余空间不足"):
+        too_low.prepare("/沙丘2 2024 [a1a1a1a1]")
+
+    acceptable = XunleiDirect(
+        {"url": "http://nas.local:23754", "download_path": movie, "min_free_gb": "5"},
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert acceptable.prepare("/沙丘2 2024 [a1a1a1a1]") == ""
+
+
+def test_xunlei_download_tasks_and_delete_use_both_spaces():
+    movie = "/vol2/1000/【电影】/"
+    default_task = {
+        "id": "default-1",
+        "name": "Default task",
+        "type": "user#download",
+        "phase": "PHASE_TYPE_PAUSED",
+        "progress": 50,
+        "file_size": "1000",
+        "space": "",
+        "params": {"url": MAGNET, "info_hash": INFO_HASH},
+        "created_time": "1",
+        "updated_time": "2",
+        "message": "paused",
+    }
+    target_hash = "b2" * 20
+    target_task = {
+        "id": "target-1",
+        "name": "Target task",
+        "type": "user#download-url",
+        "phase": "PHASE_TYPE_RUNNING",
+        "progress": 42,
+        "file_size": "1000000",
+        "space": TARGET,
+        "params": {
+            "url": f"magnet:?xt=urn:btih:{target_hash}",
+            "info_hash": target_hash,
+            "parent_folder_path": movie,
+            "real_path": movie + "Target.mkv",
+        },
+        "created_time": "2",
+        "updated_time": "3",
+        "message": "running",
+    }
+    runner = {"id": "runner-1", "type": "user#runner", "phase": "PHASE_TYPE_RUNNING", "name": "Runner"}
+    deleted = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return _page()
+        if request.url.path == "/device/info":
+            return httpx.Response(200, json=_device_info())
+        if request.url.path == "/drive/v1/tasks" and request.method == "GET":
+            if request.url.params.get("space") == TARGET:
+                return httpx.Response(200, json={"tasks": [target_task, runner], "next_page_token": ""})
+            return httpx.Response(200, json={"tasks": [default_task, runner], "next_page_token": ""})
+        if request.url.path == "/drive/v1/tasks" and request.method == "DELETE":
+            deleted.append(dict(request.url.params))
+            return httpx.Response(200, json={})
+        raise AssertionError(f"unexpected {request.method} {request.url}")
+
+    adapter = XunleiDirect(
+        {"url": "http://nas.local:23754"},
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    rows = adapter.download_tasks()
+    assert [row["id"] for row in rows] == ["target-1", "default-1"]
+    by_id = {row["id"]: row for row in rows}
+    assert by_id["target-1"]["status"] == "downloading"
+    assert by_id["target-1"]["progress"] == 42.0
+    assert by_id["target-1"]["file_size"] == 1000000
+    assert by_id["target-1"]["folder_path"] == movie
+    assert by_id["target-1"]["real_path"] == movie + "Target.mkv"
+    assert by_id["default-1"]["status"] == "paused"
+
+    removed = adapter.delete_remote_task("target-1")
+    assert removed["id"] == "target-1"
+    assert deleted == [{"space": TARGET, "task_ids": "target-1"}]
+
+
 def test_frontend_uses_xunlei_download_instead_of_local_downloader():
     js = (Path(__file__).resolve().parents[1] / "cinebridge" / "static" / "app.js").read_text(encoding="utf-8")
     assert 'data-action="xunlei-download"' in js
     assert 'data-action="save-drive"' in js
     assert 'id="settings-xunlei-path-input"' in js
+    assert "settings-xunlei-dir-list" in js
+    assert "settings-xunlei-min-free-input" in js
+    assert "settings-xunlei-auto-category" in js
+    assert 'data-tab="xunlei"' in js
+    assert 'data-action="xunlei-task-delete"' in js
+    assert 'data-action="xunlei-tasks-refresh"' in js
     assert "下载器打开" not in js
     assert "open-magnet" not in js
     assert "/api/115/" not in js

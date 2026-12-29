@@ -24,9 +24,18 @@ class XunleiAuthError(ValueError):
 DOWNLOAD_TASK_TYPES = ("user#download-url", "user#download")
 _UI_AUTH_RE = re.compile(r'function\s+uiauth\s*\(\s*value\s*\)\s*\{\s*return\s+"([^"]+)"')
 _QUOTA_KEY = "CREATE_USER_DOWNLOAD_TASK_LIMIT_INTERNAL"
+_DEFAULT_MIN_FREE_GB = 10.0
+_CATEGORY_PATH_HINTS = {
+    "movie": ("电影", "movie"),
+    "tv": ("剧集", "电视剧", "series"),
+    "anime": ("动画", "动漫", "番剧", "anime"),
+    "collection": ("合辑", "合集", "collection"),
+}
+_ANIME_TITLE_HINTS = ("动画", "动漫", "番剧", "anime", "animation")
+_COLLECTION_TITLE_HINTS = ("合集", "合辑", "系列", "全集", "collection", "trilogy")
 _HTTP_HEADERS = {
     "Accept": "application/json, text/plain, */*",
-    "User-Agent": "X_Cue/0.1 (official Xunlei NAS client local API)",
+    "User-Agent": "X_Cue/0.2 (official Xunlei NAS client local API)",
 }
 
 
@@ -63,6 +72,14 @@ class XunleiDirect:
             headers=_HTTP_HEADERS,
         )
         self._token = ""
+        self.min_free_gb = self._parse_min_free_gb(self.config.get("min_free_gb"))
+        self.auto_category = str(self.config.get("auto_category") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        self.last_submit_note = ""
 
     def close(self):
         if self._own_http:
@@ -219,7 +236,90 @@ class XunleiDirect:
                         break
         return paths
 
-    def _resolve_download_folder(self, info: dict) -> tuple[str, str] | None:
+    @staticmethod
+    def _norm_path(path) -> str:
+        return str(path or "").strip().rstrip("/") or "/"
+
+    @staticmethod
+    def _parse_min_free_gb(raw) -> float:
+        text = str(raw).strip() if raw is not None else ""
+        if not text:
+            return _DEFAULT_MIN_FREE_GB
+        try:
+            value = float(text)
+        except ValueError:
+            raise ValueError("最低保留空间须为数字（GB）") from None
+        if value < 0:
+            raise ValueError("最低保留空间不能为负数")
+        return value
+
+    def _download_history_ids(self) -> dict[str, str]:
+        rows = self._request("GET", "device/download_paths")
+        if not isinstance(rows, list):
+            raise ValueError("迅雷下载目录列表格式异常")
+        result: dict[str, str] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            path = str(row.get("RealPath") or "").strip()
+            folder_id = str(row.get("Id") or "").strip()
+            if path and folder_id:
+                result[self._norm_path(path)] = folder_id
+        return result
+
+    @classmethod
+    def _category_from_path(cls, path) -> str:
+        base = posixpath.basename(str(path or "").rstrip("/")).casefold()
+        for category, hints in _CATEGORY_PATH_HINTS.items():
+            if any(hint.casefold() in base for hint in hints):
+                return category
+        return ""
+
+    @staticmethod
+    def _classify_title(title: str) -> str:
+        text = str(title or "").casefold()
+        if any(word in text for word in _ANIME_TITLE_HINTS):
+            return "anime"
+        if (
+            re.search(r"(?:^|[.\s_-])s\d{1,2}(?:e\d{1,3})?(?:$|[.\s_-])", text)
+            or re.search(r"第\s*[0-9一二三四五六七八九十百零〇两]+\s*[季集话期]", text)
+            or re.search(r"全\s*[0-9一二三四五六七八九十百零〇两]+\s*集", text)
+            or re.search(r"\b(?:season|episode)\s*\d+", text)
+            or re.search(r"\bep?\d{1,3}\b", text)
+        ):
+            return "tv"
+        if any(word in text for word in _COLLECTION_TITLE_HINTS):
+            return "collection"
+        return "movie"
+
+    @staticmethod
+    def _free_bytes(entry: dict) -> int | None:
+        try:
+            limit = int(entry.get("limit"))
+            usage = int(entry.get("usage"))
+        except (TypeError, ValueError):
+            return None
+        if limit <= 0 or usage < 0:
+            return None
+        return max(0, limit - usage)
+
+    def _category_download_folder(
+        self, info: dict, category: str, history: dict[str, str]
+    ) -> tuple[str, str] | None:
+        for entry in info.get("downloads") or []:
+            if not isinstance(entry, dict) or entry.get("is_root_path"):
+                continue
+            path = str(entry.get("path") or "").strip()
+            if not path or self._category_from_path(path) != category:
+                continue
+            folder_id = history.get(self._norm_path(path))
+            if folder_id:
+                return path, folder_id
+        return None
+
+    def _resolve_download_folder(
+        self, info: dict, history: dict[str, str] | None = None
+    ) -> tuple[str, str] | None:
         """Resolve a configured download folder to (matched path, folder ID).
 
         Xunlei ignores a bare ``parent_folder_path`` for local download tasks and
@@ -231,26 +331,84 @@ class XunleiDirect:
             return None
         if "\\" in requested or ".." in requested.split("/") or not requested.startswith("/"):
             raise ValueError("迅雷下载目录须为绝对路径")
-        wanted = requested.rstrip("/") or "/"
+        wanted = self._norm_path(requested)
         matched = next(
-            (path for path in self._download_paths(info) if (path.rstrip("/") or "/") == wanted),
+            (path for path in self._download_paths(info) if self._norm_path(path) == wanted),
             None,
         )
         if matched is None:
             raise ValueError("迅雷客户端未配置该下载目录，请先在官方迅雷客户端中添加或确认")
-        rows = self._request("GET", "device/download_paths")
-        if not isinstance(rows, list):
-            raise ValueError("迅雷下载目录列表格式异常")
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            row_path = str(row.get("RealPath") or "").strip()
-            if (row_path.rstrip("/") or "/") != wanted:
-                continue
-            folder_id = str(row.get("Id") or "").strip()
-            if folder_id:
-                return matched, folder_id
+        folder_id = (history if history is not None else self._download_history_ids()).get(wanted)
+        if folder_id:
+            return matched, folder_id
         raise ValueError("迅雷尚未返回该下载目录的 ID，请先在官方迅雷客户端中下载一次到该目录")
+
+    def _select_download_destination(
+        self, info: dict, title: str, history: dict[str, str] | None = None
+    ) -> tuple[str, str] | None:
+        """Pick a configured/default folder, optionally routing by title category."""
+        self.last_submit_note = ""
+        requested = str(self.config.get("download_path") or "").strip()
+        if not self.auto_category and not requested:
+            return None
+        history = history if history is not None else self._download_history_ids()
+        category = self._classify_title(title)
+        if self.auto_category and category != "movie":
+            category_folder = self._category_download_folder(info, category, history)
+            if category_folder:
+                return category_folder
+            self.last_submit_note = "该分类目录尚无可用目录 ID，已使用默认下载目录"
+        if requested:
+            return self._resolve_download_folder(info, history)
+        if self.auto_category:
+            movie_folder = self._category_download_folder(info, "movie", history)
+            if movie_folder:
+                return movie_folder
+        return None
+
+    def _check_free_space(self, info: dict, destination: tuple[str, str] | None) -> None:
+        if not destination or self.min_free_gb <= 0:
+            return
+        target_path = self._norm_path(destination[0])
+        for entry in info.get("downloads") or []:
+            if not isinstance(entry, dict):
+                continue
+            if self._norm_path(entry.get("path")) != target_path:
+                continue
+            free = self._free_bytes(entry)
+            if free is None:
+                return
+            if free < int(self.min_free_gb * 1024**3):
+                raise ValueError(
+                    f"迅雷目标磁盘剩余空间不足：剩余 {free / 1024**3:.1f} GB，低于最低保留 {self.min_free_gb:g} GB"
+                )
+            return
+
+    def download_dirs(self) -> list[dict]:
+        info = self.device_info()
+        history = self._download_history_ids()
+        rows = []
+        seen = set()
+        for entry in info.get("downloads") or []:
+            if not isinstance(entry, dict):
+                continue
+            path = str(entry.get("path") or "").strip()
+            if not path:
+                continue
+            key = self._norm_path(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(
+                {
+                    "path": path,
+                    "available": bool(history.get(key)),
+                    "category": self._category_from_path(path),
+                    "is_root": bool(entry.get("is_root_path")),
+                    "free_bytes": self._free_bytes(entry),
+                }
+            )
+        return rows
 
     def user_info(self) -> dict:
         info = self.device_info()
@@ -336,11 +494,93 @@ class XunleiDirect:
 
         return max(matches, key=created)
 
+    def _find_task_by_id(self, task_id: str) -> dict | None:
+        wanted = str(task_id or "").strip()
+        if not wanted:
+            return None
+        info = self.device_info()
+        device_space = str(info.get("target") or info.get("device_space") or "").strip()
+        for space in (None, device_space):
+            for task in self._list_tasks(space=space or ""):
+                if str(task.get("id") or "") == wanted and self._is_download_task(task):
+                    return task
+        return None
+
+    @staticmethod
+    def _task_view(task: dict) -> dict:
+        params = task.get("params") if isinstance(task.get("params"), dict) else {}
+        phase = str(task.get("phase") or "")
+
+        def as_int(value):
+            try:
+                return int(float(value or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        progress = task.get("progress")
+        try:
+            progress = None if progress is None else max(0.0, min(100.0, float(progress)))
+        except (TypeError, ValueError):
+            progress = None
+        status_map = {
+            "PHASE_TYPE_COMPLETE": "finished",
+            "PHASE_TYPE_ERROR": "error",
+            "PHASE_TYPE_PAUSED": "paused",
+            "PHASE_TYPE_RUNNING": "downloading",
+            "PHASE_TYPE_PENDING": "pending",
+        }
+        return {
+            "id": str(task.get("id") or ""),
+            "name": _short_text(task.get("name") or task.get("file_name"), 240),
+            "type": str(task.get("type") or ""),
+            "phase": phase,
+            "status": status_map.get(phase.upper(), "pending"),
+            "progress": progress,
+            "file_size": as_int(task.get("file_size")),
+            "folder_path": str(params.get("parent_folder_path") or ""),
+            "real_path": str(params.get("real_path") or ""),
+            "info_hash": XunleiDirect._task_hash(task),
+            "message": _short_text(task.get("message")),
+            "created_time": as_int(task.get("created_time")),
+            "updated_time": as_int(task.get("updated_time")),
+        }
+
+    def download_tasks(self) -> list[dict]:
+        info = self.device_info()
+        device_space = str(info.get("target") or info.get("device_space") or "").strip()
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for space in (None, device_space):
+            for task in self._list_tasks(space=space or ""):
+                task_id = str(task.get("id") or "")
+                if not task_id or task_id in seen or not self._is_download_task(task):
+                    continue
+                seen.add(task_id)
+                rows.append(self._task_view(task))
+        rows.sort(key=lambda row: row.get("created_time") or 0, reverse=True)
+        return rows
+
+    def delete_remote_task(self, task_id: str) -> dict:
+        task = self._find_task_by_id(task_id)
+        if task is None:
+            raise ValueError("迅雷中找不到该下载任务")
+        view = self._task_view(task)
+        self.delete_task(str(task.get("id") or ""), str(task.get("space") or ""))
+        return view
+
+    @staticmethod
+    def _title_from_folder(folder: str, info_hash: str = "") -> str:
+        title = posixpath.basename((folder or "").rstrip("/"))
+        title = re.sub(r"\s*\[[0-9a-fA-F]{8}\]$", "", title).strip()
+        return title or (f"X_Cue-{info_hash[:8]}" if info_hash else "")
+
     def prepare(self, folder: str) -> str:
-        # Xunlei downloads into the folder configured in the official client; `folder`
+        # Xunlei downloads into a folder chosen by the official client; `folder`
         # is the Cue-side grouping label and is deliberately not sent as a cloud path.
         info = self.device_info()
-        self._resolve_download_folder(info)
+        title = self._title_from_folder(folder)
+        destination = self._select_download_destination(info, title)
+        self._check_free_space(info, destination)
         return ""
 
     def submit(self, magnet: str, folder: str) -> None:
@@ -352,8 +592,7 @@ class XunleiDirect:
         # Make retries idempotent: search both the default and device-space lists.
         if self._find_task(info_hash, spaces=[None, target]) is not None:
             return
-        title = posixpath.basename((folder or "").rstrip("/"))
-        title = re.sub(r"\s*\[[0-9a-fA-F]{8}\]$", "", title).strip() or f"X_Cue-{info_hash[:8]}"
+        title = self._title_from_folder(folder, info_hash)
         payload = {
             "type": "user#download-url",
             "name": title,
@@ -366,10 +605,11 @@ class XunleiDirect:
                 "total_file_count": "1",
             },
         }
-        folder = self._resolve_download_folder(info)
-        if folder:
-            payload["params"]["parent_folder_id"] = folder[1]
-            payload["params"]["parent_folder_path"] = folder[0]
+        destination = self._select_download_destination(info, title)
+        self._check_free_space(info, destination)
+        if destination:
+            payload["params"]["parent_folder_id"] = destination[1]
+            payload["params"]["parent_folder_path"] = destination[0]
         obj = self._request("POST", "drive/v1/task", body=payload)
         if not isinstance(obj.get("task"), dict):
             raise ValueError("迅雷没有返回已创建的下载任务，请检查客户端状态")

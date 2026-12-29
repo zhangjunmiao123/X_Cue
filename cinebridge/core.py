@@ -633,9 +633,10 @@ class Store:
                     if kind == "xunlei":
                         if not config.get("account"):
                             config["account"] = old["config"].get("account", "")
-                        # Preserve only when omitted; an explicit empty value clears the path.
-                        if "download_path" not in config:
-                            config["download_path"] = old["config"].get("download_path", "")
+                        # Preserve only when omitted; explicit empty values clear a field.
+                        for field in ("download_path", "auto_category", "min_free_gb"):
+                            if field not in config:
+                                config[field] = old["config"].get(field, "")
                     else:
                         for field in ("token",) if kind == "gateway" else ("token", "username", "password"):
                             if not config.get(field):

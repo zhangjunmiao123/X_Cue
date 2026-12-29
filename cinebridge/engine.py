@@ -250,15 +250,19 @@ class Engine:
             else:
                 try:
                     remote.submit(task["magnet"], task["folder"])
+                    note = str(getattr(remote, "last_submit_note", "") or "").strip()
+                    submitted_msg = (
+                        "已提交到迅雷下载队列，等待 NAS 迅雷下载"
+                        if connection.get("kind") == "xunlei"
+                        else "已提交到下载队列，等待远端下载"
+                    )
+                    if note:
+                        submitted_msg += f"；{note}"
                     with self.lock:
                         self.store.update_task(
                             task["id"],
                             status="submitted",
-                            message=(
-                                "已提交到迅雷下载队列，等待 NAS 迅雷下载"
-                                if connection.get("kind") == "xunlei"
-                                else "已提交到下载队列，等待远端下载"
-                            ),
+                            message=submitted_msg,
                         )
                 except Exception as exc:
                     if isinstance(exc, XunleiAuthError):

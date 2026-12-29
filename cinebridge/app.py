@@ -873,13 +873,15 @@ def create_app(
         payload = body.model_dump(exclude_none=True)
         cfg = dict(payload.get("config", {}))
         if body.kind == "xunlei":
-            if set(cfg) - {"url", "account", "root", "download_path"}:
+            if set(cfg) - {"url", "account", "root", "download_path", "auto_category", "min_free_gb"}:
                 raise ValueError("不支持的迅雷配置字段")
             if not str(cfg.get("url", "")).strip():
                 raise ValueError("请填写官方迅雷客户端的本地地址")
-            adapter_cfg = {"url": cfg["url"]}
-            if "download_path" in cfg:
-                adapter_cfg["download_path"] = cfg["download_path"]
+            adapter_cfg = {
+                key: cfg[key]
+                for key in ("url", "download_path", "auto_category", "min_free_gb")
+                if key in cfg
+            }
             adapter = XunleiDirect(adapter_cfg)
             try:
                 info = adapter.user_info()
@@ -887,6 +889,10 @@ def create_app(
                 cfg["account"] = info["account"]
                 if "download_path" in cfg:
                     cfg["download_path"] = info.get("download_path") or ""
+                if "auto_category" in cfg:
+                    cfg["auto_category"] = "1" if adapter.auto_category else ""
+                if "min_free_gb" in cfg:
+                    cfg["min_free_gb"] = f"{adapter.min_free_gb:g}"
             finally:
                 adapter.close()
             cfg["root"] = "/"
@@ -1031,6 +1037,66 @@ def create_app(
         if woke:
             engine.wake()
         return updated
+
+    @app.get("/api/xunlei/download-dirs")
+    def xunlei_download_dirs():
+        _guard_demo()
+        conn = _active_xunlei_connection()
+        if not conn:
+            raise ValueError("请先连接迅雷")
+        adapter = XunleiDirect(conn["config"])
+        try:
+            rows = adapter.download_dirs()
+            return {
+                "ok": True,
+                "connection_id": conn["id"],
+                "download_path": conn["config"].get("download_path", ""),
+                "auto_category": bool(conn["config"].get("auto_category")),
+                "min_free_gb": adapter.min_free_gb,
+                "dirs": rows,
+            }
+        finally:
+            adapter.close()
+
+    @app.get("/api/xunlei/tasks")
+    def xunlei_tasks():
+        _guard_demo()
+        conn = _active_xunlei_connection()
+        if not conn:
+            raise ValueError("请先连接迅雷")
+        adapter = XunleiDirect(conn["config"])
+        try:
+            rows = adapter.download_tasks()
+        finally:
+            adapter.close()
+        _attach_xunlei_speeds(conn["id"], rows)
+        return {"ok": True, "connection_id": conn["id"], "tasks": rows}
+
+    @app.delete("/api/xunlei/tasks/{task_id}")
+    def xunlei_task_delete(task_id: str):
+        _guard_demo()
+        conn = _active_xunlei_connection()
+        if not conn:
+            raise ValueError("请先连接迅雷")
+        adapter = XunleiDirect(conn["config"])
+        try:
+            removed = adapter.delete_remote_task(task_id)
+        finally:
+            adapter.close()
+        info_hash = str(removed.get("info_hash") or "").lower()
+        cancelled_local = 0
+        if info_hash:
+            with engine.lock:
+                for task in store.tasks():
+                    if (
+                        task.get("downloader_id") == conn["id"]
+                        and str(task.get("info_hash") or "").lower() == info_hash
+                        and task.get("status") not in ("completed", "cancelled")
+                    ):
+                        store.update_task(task["id"], status="cancelled", message="已从迅雷删除任务")
+                        store.release_watchlist_task(task["id"])
+                        cancelled_local += 1
+        return {"ok": True, "task": removed, "cancelled_local": cancelled_local}
 
     @app.get("/api/library")
     def library():
@@ -1228,6 +1294,51 @@ def create_app(
         conns = [c for c in all_conns if c["kind"] in DRIVE_KINDS and c["enabled"]]
         xunleis = [c for c in conns if c["kind"] == "xunlei"]
         return xunleis[0] if xunleis else (conns[0] if conns else None)
+
+    def _active_xunlei_connection():
+        for conn in store.connections(private=True):
+            if conn["kind"] == "xunlei" and conn["enabled"]:
+                return conn
+        return None
+
+    xunlei_speed_samples: dict[tuple[str, str], tuple[float, float, int]] = {}
+
+    def _attach_xunlei_speeds(connection_id: str, tasks: list[dict]) -> None:
+        """Derive speed/ETA from progress samples; Xunlei's task list has no speed field."""
+        now = time.time()
+        seen: set[tuple[str, str]] = set()
+        for task in tasks:
+            task.setdefault("speed_bps", None)
+            task.setdefault("eta_seconds", None)
+            task_id = str(task.get("id") or "")
+            if not task_id:
+                continue
+            key = (connection_id, task_id)
+            seen.add(key)
+            status = task.get("status")
+            progress = task.get("progress")
+            size = int(task.get("file_size") or 0)
+            if status == "downloading" and progress is not None and size > 0:
+                downloaded = size * float(progress) / 100.0
+                previous = xunlei_speed_samples.get(key)
+                if previous and now - previous[0] >= 0.5:
+                    elapsed = now - previous[0]
+                    speed = max(0.0, (downloaded - previous[1]) / elapsed)
+                    task["speed_bps"] = round(speed)
+                    if speed > 0:
+                        task["eta_seconds"] = max(0, round((size - downloaded) / speed))
+                    elif downloaded >= size:
+                        task["eta_seconds"] = 0
+                xunlei_speed_samples[key] = (now, downloaded, size)
+            elif status == "finished":
+                task["speed_bps"] = 0
+                task["eta_seconds"] = 0
+                xunlei_speed_samples.pop(key, None)
+            elif status == "paused":
+                task["speed_bps"] = 0
+                xunlei_speed_samples.pop(key, None)
+        for key in [k for k in xunlei_speed_samples if k[0] == connection_id and k not in seen]:
+            xunlei_speed_samples.pop(key, None)
 
     shortcut_file = Path(__file__).parent / "shortcuts" / "cue.shortcut"
     lan_ip_cache: dict[str, object] = {"ts": 0.0, "ip": ""}

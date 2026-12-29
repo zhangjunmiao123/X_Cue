@@ -61,6 +61,8 @@ def parser():
     add.add_argument("--endpoint", required=True)
     add.add_argument("--root", default="/")
     add.add_argument("--download-path", default="", help="迅雷默认下载目录（需已在官方迅雷客户端中存在）")
+    add.add_argument("--auto-category", action="store_true", help="迅雷按标题自动分流到剧集/动画/合辑目录")
+    add.add_argument("--min-free-gb", default="", help="迅雷下载前要求目标磁盘保留的最小空间（GB）")
     add.add_argument("--token-file", type=Path, help="从文件读取第三方令牌，避免进入 shell 历史")
     add.add_argument("--no-token", action="store_true")
     add.add_argument("--json", action="store_true")
@@ -230,6 +232,10 @@ def main():
                     cfg = {"url": args.endpoint}
                     if args.download_path:
                         cfg["download_path"] = args.download_path
+                    if args.auto_category:
+                        cfg["auto_category"] = "1"
+                    if args.min_free_gb:
+                        cfg["min_free_gb"] = args.min_free_gb
                     result = request(
                         "/connections",
                         {

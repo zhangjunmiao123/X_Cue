@@ -319,6 +319,15 @@
     lastFingerprint: "",
     toastTimer: null,
     pollTimer: null,
+    xunleiTasks: [],
+    xunleiTasksLoading: false,
+    xunleiTasksError: "",
+    xunleiTasksSeq: 0,
+    xunleiDirs: [],
+    xunleiDirsConnectionId: "",
+    xunleiDirsLoading: false,
+    xunleiDirsError: "",
+    xunleiDirsSeq: 0,
     paletteCache: new Map(),
     fallbackPosterCache: new Map(),
     prefetchedPosters: new Set(),
@@ -783,6 +792,28 @@
       i += 1;
     }
     return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+  }
+
+  function formatSpeed(bytesPerSecond) {
+    if (bytesPerSecond === null || bytesPerSecond === undefined) return "";
+    const n = Number(bytesPerSecond);
+    if (!Number.isFinite(n) || n < 0) return "";
+    if (n < 1) return "0 B/s";
+    return `${formatBytes(n)}/s`;
+  }
+
+  function formatEta(seconds) {
+    if (seconds === null || seconds === undefined) return "";
+    const n = Number(seconds);
+    if (!Number.isFinite(n) || n < 0) return "";
+    const total = Math.round(n);
+    if (total < 5) return "即将完成";
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hours > 0) return `${hours}小时${minutes}分`;
+    if (minutes > 0) return `${minutes}分${secs}秒`;
+    return `${secs}秒`;
   }
 
   function extractSizeFromName(name) {
@@ -2738,16 +2769,139 @@
     return `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>`;
   }
 
+  async function loadXunleiRemoteTasks({ silent = false } = {}) {
+    if (!state.data || state.data.demo_mode) return;
+    const seq = ++state.xunleiTasksSeq;
+    if (!silent) {
+      state.xunleiTasksLoading = true;
+      state.xunleiTasksError = "";
+      state.xunleiTasks = [];
+      if (state.drawerMode === "sheet" && state.sheetTab === "xunlei") {
+        drawerContent.innerHTML = renderSheetDrawerHtml(false);
+      }
+    }
+    try {
+      const res = await api("/api/xunlei/tasks");
+      if (seq !== state.xunleiTasksSeq) return;
+      state.xunleiTasks = Array.isArray(res?.tasks) ? res.tasks : [];
+      state.xunleiTasksError = "";
+    } catch (err) {
+      if (seq !== state.xunleiTasksSeq) return;
+      state.xunleiTasksError = sanitizeUserErrorMessage(err, "读取迅雷任务失败");
+    } finally {
+      if (seq === state.xunleiTasksSeq) {
+        state.xunleiTasksLoading = false;
+        if (state.drawerMode === "sheet" && state.sheetTab === "xunlei") {
+          updateDrawerHtmlPreservingScroll(renderSheetDrawerHtml(false));
+        }
+      }
+    }
+  }
+
+  async function loadXunleiDownloadDirs() {
+    if (!state.data || state.data.demo_mode) return;
+    const conn = (state.data.connections || []).find((c) => c.kind === "xunlei");
+    if (!conn) {
+      state.xunleiDirs = [];
+      state.xunleiDirsConnectionId = "";
+      return;
+    }
+    const seq = ++state.xunleiDirsSeq;
+    state.xunleiDirsLoading = true;
+    state.xunleiDirsError = "";
+    try {
+      const res = await api("/api/xunlei/download-dirs");
+      if (seq !== state.xunleiDirsSeq) return;
+      state.xunleiDirs = Array.isArray(res?.dirs) ? res.dirs : [];
+      state.xunleiDirsConnectionId = conn.id;
+    } catch (err) {
+      if (seq !== state.xunleiDirsSeq) return;
+      state.xunleiDirs = [];
+      state.xunleiDirsConnectionId = conn.id;
+      state.xunleiDirsError = sanitizeUserErrorMessage(err, "读取迅雷下载目录失败");
+    } finally {
+      if (seq === state.xunleiDirsSeq) {
+        state.xunleiDirsLoading = false;
+        if (dialogEl.open && !state.dialogClosing && state.settingsMode === "xunlei") {
+          renderSettingsDialog({ preserveDrafts: true });
+        }
+      }
+    }
+  }
+
+  function renderXunleiRemoteRowsHtml() {
+    return (state.xunleiTasks || [])
+      .map((t) => {
+        const status = t.status || "pending";
+        let badgeClass = "badge";
+        let badgeText = "等待中";
+        if (status === "downloading") {
+          badgeClass = "badge blue";
+          badgeText = "下载中";
+        } else if (status === "finished") {
+          badgeClass = "badge ok";
+          badgeText = "已完成";
+        } else if (status === "error") {
+          badgeClass = "badge danger";
+          badgeText = "失败";
+        } else if (status === "paused") {
+          badgeClass = "badge";
+          badgeText = "已暂停";
+        }
+        const pct = t.progress == null ? null : Math.max(0, Math.min(100, Math.round(Number(t.progress) || 0)));
+        const size = formatBytes(t.file_size);
+        const speed = status === "downloading" ? formatSpeed(t.speed_bps) : "";
+        const eta = status === "downloading" ? formatEta(t.eta_seconds) : "";
+        const target = t.folder_path || (t.real_path ? String(t.real_path).replace(/\/[^/]*$/, "") : "");
+        const meta = [
+          size ? `<span class="num">${esc(size)}</span>` : "",
+          pct != null ? `<span class="num">${pct}%</span>` : "",
+          speed ? `<span class="num">${esc(speed)}</span>` : "",
+          eta ? `<span class="num">剩余 ${esc(eta)}</span>` : "",
+        ]
+          .filter(Boolean)
+          .join("");
+        const errorText =
+          status === "error" && t.message
+            ? `<span class="task-err-text">${esc(t.message)}</span>`
+            : "";
+        return `
+          <li class="row-item">
+            <div class="row-main">
+              <div class="row-title">${esc(t.name || "未命名任务")}</div>
+              <div class="row-sub">
+                <span class="${badgeClass}">${badgeText}</span>
+                ${meta}
+                <span>${esc(target || "迅雷默认下载目录")}</span>
+              </div>
+              ${errorText}
+              ${pct != null ? `<progress class="task-progress" max="100" value="${pct}"></progress>` : ""}
+            </div>
+            <div class="row-actions">
+              <button type="button" class="text-link danger" data-action="xunlei-task-delete" data-xid="${esc(t.id)}">删除</button>
+            </div>
+          </li>
+        `;
+      })
+      .join("");
+  }
+
   function renderSheetDrawerHtml(animateRows = false) {
     const d = state.data;
     if (!d) return "";
     const isXunleiMode = d.mode === "xunlei";
+    const remoteTabAllowed =
+      isXunleiMode && (d.connections || []).some((c) => c.kind === "xunlei" && c.enabled);
     const wl = d.watchlist || [];
     const tasks = (d.tasks || []).filter((t) => t.status !== "cancelled");
     if (!isXunleiMode && state.sheetTab === "tasks") {
       state.sheetTab = "watchlist";
     }
-    const isWl = !isXunleiMode || state.sheetTab !== "tasks";
+    if (state.sheetTab === "xunlei" && !remoteTabAllowed) {
+      state.sheetTab = "watchlist";
+    }
+    const isWl = state.sheetTab === "watchlist" || !isXunleiMode;
+    const isRemote = remoteTabAllowed && state.sheetTab === "xunlei";
     const sub = d.douban;
 
     let bodyHtml = "";
@@ -2795,6 +2949,24 @@
           </div>
           <div id="sheet-list-slot">${renderWatchlistRowsHtml(animateRows)}</div>
         `;
+      }
+    } else if (isRemote) {
+      const remoteRows = renderXunleiRemoteRowsHtml();
+      const errorHtml = state.xunleiTasksError
+        ? `<div class="help error">${esc(state.xunleiTasksError)}</div>`
+        : "";
+      const refreshBar = `
+        <div class="sheet-filter-top" style="margin-bottom:10px;">
+          <span class="help">来自 NAS 官方迅雷客户端 · 当前客户端不支持远程暂停/继续</span>
+          <button type="button" class="text-link" data-action="xunlei-tasks-refresh">刷新</button>
+        </div>
+      `;
+      if (state.xunleiTasksLoading && !remoteRows) {
+        bodyHtml = `${refreshBar}${errorHtml}<div class="empty-row">正在读取迅雷任务…</div>`;
+      } else if (!remoteRows) {
+        bodyHtml = `${refreshBar}${errorHtml}<div class="empty-row">迅雷客户端当前没有下载任务。</div>`;
+      } else {
+        bodyHtml = `${refreshBar}${errorHtml}<ul class="row-list ${animateRows ? "stagger-in" : ""}">${remoteRows}</ul>`;
       }
     } else {
       const taskRows = tasks
@@ -2852,12 +3024,19 @@
         : `<div class="empty-row">暂无迅雷下载记录；搜到影片点“存迅雷”后会出现在这里。</div>`;
     }
 
-    const headerTitle = isXunleiMode ? "我的片单与入库" : "我的想看片单";
+    const headerTitle = isXunleiMode ? "我的片单与任务" : "我的想看片单";
     const tabsHtml = isXunleiMode
       ? `
         <div class="segmented compact" role="tablist">
           <button type="button" class="${isWl ? "active" : ""}" data-action="sheet-tab" data-tab="watchlist">豆瓣想看 (${wl.length})</button>
-          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">迅雷下载 (${tasks.length})</button>
+          <button type="button" class="${state.sheetTab === "tasks" ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">迅雷下载 (${tasks.length})</button>
+          ${
+            remoteTabAllowed
+              ? `<button type="button" class="${isRemote ? "active" : ""}" data-action="sheet-tab" data-tab="xunlei">迅雷任务${
+                  state.xunleiTasks.length ? ` (${state.xunleiTasks.length})` : ""
+                }</button>`
+              : ""
+          }
         </div>
       `
       : `<span class="drawer-sub num">${sub ? `共 ${wl.length} 部` : ""}</span>`;
@@ -2883,6 +3062,7 @@
     state.returnToSheet = null;
     state.sheetTab = state.data?.mode === "xunlei" ? tab : "watchlist";
     openDrawerWithMode("sheet", renderSheetDrawerHtml(true), { historyDepth: 1 });
+    if (state.sheetTab === "xunlei") loadXunleiRemoteTasks();
   }
 
   /* ---------- 两步极简引导视图（仅当 URL 显式 #setup 或从高级设置进入） ---------- */
@@ -2898,6 +3078,7 @@
     const doubanVal = prevDoubanDraft !== undefined ? prevDoubanDraft : d.douban ? d.douban.user_id : "";
     const prevXunleiUrlDraft = preserveDrafts ? $("#setup-xunlei-url-input")?.value : undefined;
     const prevXunleiPathDraft = preserveDrafts ? $("#setup-xunlei-path-input")?.value : undefined;
+    const prevXunleiMinFreeDraft = preserveDrafts ? $("#setup-xunlei-min-free-input")?.value : undefined;
     const drive = d.drive;
     const xunleiConn = (d.connections || []).find((c) => c.kind === "xunlei");
     const xunleiUrl =
@@ -2906,6 +3087,10 @@
         : xunleiConn?.config?.url || "http://127.0.0.1:23754";
     const xunleiPath =
       prevXunleiPathDraft !== undefined ? prevXunleiPathDraft : xunleiConn?.config?.download_path || "";
+    const xunleiMinFree =
+      prevXunleiMinFreeDraft !== undefined
+        ? prevXunleiMinFreeDraft
+        : xunleiConn?.config?.min_free_gb || "10";
     const isXunlei = state.setupMode === "xunlei";
 
     const xunleiBlock = `
@@ -2933,11 +3118,13 @@
         </div>
         <label class="field-label" for="setup-xunlei-path-input">默认下载目录（可选）</label>
         <input id="setup-xunlei-path-input" class="input" type="text" value="${esc(xunleiPath)}" placeholder="/vol2/1000/【电影】/" />
+        <label class="field-label" for="setup-xunlei-min-free-input">最低保留空间（GB）</label>
+        <input id="setup-xunlei-min-free-input" class="input" type="number" min="0" step="1" value="${esc(xunleiMinFree)}" />
       </div>
       <div class="btn-row" style="margin-top:12px;">
         <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="setup">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
       </div>
-      <p class="help">下载目录填官方迅雷客户端已有的路径，留空则使用迅雷默认目录。fnOS 默认地址通常为 http://127.0.0.1:23754；X_Cue 容器需使用 host 网络。</p>
+      <p class="help">下载目录填官方迅雷客户端已有下载记录的路径，留空则使用迅雷默认目录。提交前会检查目标磁盘剩余空间是否低于“最低保留空间”。fnOS 默认地址通常为 http://127.0.0.1:23754；X_Cue 容器需使用 host 网络。</p>
     `;
 
     const magnetBlock = `<div class="step-desc">不需要迅雷或 CD2。搜片和豆瓣追更都会整理好高清磁力链，点一下复制；连接 NAS 迅雷后也可以用“迅雷下载”一键提交。</div>`;
@@ -3030,6 +3217,8 @@
       cd2Token: $("#cd2-token", dialogContent)?.value,
       xunleiUrl: $("#settings-xunlei-url-input", dialogContent)?.value,
       xunleiPath: $("#settings-xunlei-path-input", dialogContent)?.value,
+      xunleiMinFree: $("#settings-xunlei-min-free-input", dialogContent)?.value,
+      xunleiAutoCategory: $("#settings-xunlei-auto-category", dialogContent)?.checked,
     };
   }
 
@@ -3053,6 +3242,7 @@
       ["#cd2-token", snap.cd2Token],
       ["#settings-xunlei-url-input", snap.xunleiUrl],
       ["#settings-xunlei-path-input", snap.xunleiPath],
+      ["#settings-xunlei-min-free-input", snap.xunleiMinFree],
     ];
     for (const [sel, val] of pairs) {
       if (val !== undefined) {
@@ -3063,6 +3253,10 @@
     if (typeof snap.doubanEnabled === "boolean") {
       const chk = $("#settings-douban-enabled", dialogContent);
       if (chk) chk.checked = snap.doubanEnabled;
+    }
+    if (typeof snap.xunleiAutoCategory === "boolean") {
+      const chk = $("#settings-xunlei-auto-category", dialogContent);
+      if (chk) chk.checked = snap.xunleiAutoCategory;
     }
   }
 
@@ -3087,6 +3281,9 @@
     }
     promoteToastToTopLayer();
     syncOverlayBackdropState();
+    if (state.settingsMode === "xunlei" && (state.data.connections || []).some((c) => c.kind === "xunlei")) {
+      loadXunleiDownloadDirs();
+    }
     if (focusDouban) {
       const inp = $("#settings-douban-input");
       if (inp) inp.focus();
@@ -3183,6 +3380,31 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     const xunleiConn = (d.connections || []).find((c) => c.kind === "xunlei");
     const xunleiUrlVal = xunleiConn?.config?.url || "http://127.0.0.1:23754";
     const xunleiPathVal = xunleiConn?.config?.download_path || "";
+    const xunleiMinFreeVal = xunleiConn?.config?.min_free_gb || "10";
+    const xunleiAutoCategory = Boolean(xunleiConn?.config?.auto_category);
+    const xunleiDirsLoaded =
+      Boolean(xunleiConn) && state.xunleiDirsConnectionId === xunleiConn.id && !state.xunleiDirsLoading;
+    const availableXunleiDirs = (state.xunleiDirs || []).filter((item) => item.available && !item.is_root);
+    const unavailableXunleiDirs = (state.xunleiDirs || [])
+      .filter((item) => item.category && !item.available && !item.is_root)
+      .map((item) => String(item.path || "").replace(/\/+$/, "").split("/").pop())
+      .filter(Boolean);
+    const dirLabel = (path) => String(path || "").replace(/\/+$/, "").split("/").pop() || path;
+    const xunleiDirsHelp = !xunleiConn
+      ? "连接保存后会自动读取迅雷客户端的可用下载目录。"
+      : state.xunleiDirsLoading
+        ? "正在读取迅雷下载目录…"
+        : state.xunleiDirsError
+          ? state.xunleiDirsError
+          : !xunleiDirsLoaded
+            ? "正在等待迅雷下载目录。"
+            : availableXunleiDirs.length
+              ? `可用目录：${availableXunleiDirs.map((item) => dirLabel(item.path)).join("、")}${
+                  unavailableXunleiDirs.length
+                    ? `；尚无目录 ID：${unavailableXunleiDirs.join("、")}`
+                    : ""
+                }`
+              : "迅雷尚未提供可用目录 ID；请先在官方迅雷中下载过一次到目标目录。留空则使用迅雷默认目录。";
     const isXunlei = state.settingsMode === "xunlei";
     const sources = (d.connections || []).filter((c) => c.kind !== "xunlei" && c.kind !== "cd2");
     const cd2s = (d.connections || []).filter((c) => c.kind === "cd2");
@@ -3216,12 +3438,27 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
               <input id="settings-xunlei-url-input" class="input" type="text" value="${esc(xunleiUrlVal)}" placeholder="http://127.0.0.1:23754" />
             </div>
             <label class="field-label" for="settings-xunlei-path-input">默认下载目录（可选）</label>
-            <input id="settings-xunlei-path-input" class="input" type="text" value="${esc(xunleiPathVal)}" placeholder="/vol2/1000/【电影】/" />
+            <div class="input-row">
+              <input id="settings-xunlei-path-input" class="input" type="text" value="${esc(xunleiPathVal)}" placeholder="/vol2/1000/【电影】/" ${xunleiConn ? 'list="settings-xunlei-dir-list"' : ""} />
+              <button type="button" class="ghost btn-sm" data-action="xunlei-refresh-dirs" ${xunleiConn ? "" : "disabled"}>读取目录</button>
+            </div>
+            <datalist id="settings-xunlei-dir-list">
+              ${availableXunleiDirs
+                .map((item) => `<option value="${esc(item.path)}" label="${esc(dirLabel(item.path))}${item.free_bytes != null ? ` · 可用 ${esc(formatBytes(item.free_bytes))}` : ""}"></option>`)
+                .join("")}
+            </datalist>
+            <p class="help">${esc(xunleiDirsHelp)}</p>
+            <label class="field-label" for="settings-xunlei-min-free-input">最低保留空间（GB）</label>
+            <input id="settings-xunlei-min-free-input" class="input" type="number" min="0" step="1" value="${esc(xunleiMinFreeVal)}" />
+            <label class="toggle-row">
+              <input id="settings-xunlei-auto-category" type="checkbox" ${xunleiAutoCategory ? "checked" : ""} />
+              <span>按标题自动分流到剧集 / 动画 / 合辑目录（仅使用已有目录 ID 的分类目录）</span>
+            </label>
           </div>
           <div class="btn-row" style="margin-top:12px;">
             <button type="button" class="primary btn-sm" data-action="xunlei-save" data-scope="settings">${xunleiConn ? "测试并保存" : "连接迅雷"}</button>
           </div>
-          <p class="help">下载目录填官方迅雷客户端已有的路径，留空则使用迅雷默认目录；例如 /vol2/1000/【电影】/。X_Cue 容器需使用 host 网络才能访问 127.0.0.1。</p>
+          <p class="help">下载目录必须已有迅雷下载路径记录；留空则使用迅雷默认目录。X_Cue 容器需使用 host 网络才能访问 127.0.0.1。</p>
         </div>
       `
       : `
@@ -3777,6 +4014,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     const pathInputId = scope === "setup" ? "#setup-xunlei-path-input" : "#settings-xunlei-path-input";
     const url = ($(inputId)?.value || "").trim();
     const downloadPath = ($(pathInputId)?.value || "").trim();
+    const minFreeId = scope === "setup" ? "#setup-xunlei-min-free-input" : "#settings-xunlei-min-free-input";
+    const minFree = ($(minFreeId)?.value || "").trim() || "0";
+    const autoInput = scope === "settings" ? $("#settings-xunlei-auto-category") : null;
     if (!url) {
       showToast("请填写官方迅雷客户端的本地地址");
       return;
@@ -3786,6 +4026,10 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     const oldText = btn.textContent;
     btn.textContent = "连接中…";
     try {
+      const config = { url, download_path: downloadPath, min_free_gb: minFree };
+      if (scope === "settings") {
+        config.auto_category = autoInput?.checked ? "1" : "";
+      }
       // The server verifies the official client before overwriting an existing connection.
       const saved = await api("/api/connections", {
         method: "POST",
@@ -3793,7 +4037,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           ...(existing ? { id: existing.id } : {}),
           name: existing?.name || "飞牛迅雷",
           kind: "xunlei",
-          config: { url, download_path: downloadPath },
+          config,
           enabled: true,
         },
       });
@@ -3809,6 +4053,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       }
       const savedPath = saved?.config?.download_path || "";
       showToast(savedPath ? `已连接 NAS 迅雷，下载到 ${savedPath}` : "已连接 NAS 迅雷（使用迅雷默认下载目录）");
+      if (scope === "settings") loadXunleiDownloadDirs();
     } catch (err) {
       showToast(sanitizeUserErrorMessage(err, "连接迅雷失败"));
     } finally {
@@ -3911,6 +4156,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       } else if (action === "sheet-tab") {
         state.sheetTab = btn.dataset.tab || "watchlist";
         drawerContent.innerHTML = renderSheetDrawerHtml(true);
+        if (state.sheetTab === "xunlei") loadXunleiRemoteTasks();
       } else if (action === "focus-on-stage") {
         const key = btn.dataset.key || "";
         const wlId = btn.dataset.wlId || "";
@@ -4007,6 +4253,15 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         await loadState({ silent: false });
       } else if (action === "xunlei-save") {
         await saveXunleiConnection(btn.dataset.scope || "settings", btn);
+      } else if (action === "xunlei-refresh-dirs") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await loadXunleiDownloadDirs();
+          showToast(state.xunleiDirsError ? state.xunleiDirsError : "已刷新迅雷下载目录");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "xunlei-unbind") {
         btn.disabled = true;
         try {
@@ -4014,6 +4269,11 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           await loadState({ silent: true });
           state.settingsMode = state.data?.mode || "magnet";
           state.setupMode = state.data?.has_xunlei ? "xunlei" : state.data?.mode || "magnet";
+          state.xunleiDirs = [];
+          state.xunleiDirsConnectionId = "";
+          state.xunleiTasks = [];
+          state.xunleiTasksSeq += 1;
+          state.xunleiDirsSeq += 1;
           refreshLiveSurfaces();
           if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
           else if (state.view === "setup") renderSetupView({ animate: false, preserveDrafts: true });
@@ -4038,6 +4298,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
             showToast("已切换为纯复制磁力模式");
           }
           if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
+          if (state.settingsMode === "xunlei" && (state.data.connections || []).some((c) => c.kind === "xunlei")) {
+            loadXunleiDownloadDirs();
+          }
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
@@ -4061,6 +4324,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         if (!state.data?.demo_mode) {
           state.settingsMode = "xunlei";
           renderSettingsDialog();
+          if ((state.data.connections || []).some((c) => c.kind === "xunlei")) loadXunleiDownloadDirs();
         }
       } else if (action === "reopen-setup") {
         closeDialog();
@@ -4298,6 +4562,30 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           await loadState({ silent: true });
           refreshLiveSurfaces();
           showToast("已移除任务记录");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "xunlei-task-delete") {
+        if (btn.disabled) return;
+        const confirmed = window.confirm(
+          "确定从迅雷客户端删除这个任务吗？X_Cue 不会额外删除已下载文件，文件是否保留由迅雷客户端决定。"
+        );
+        if (!confirmed) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/xunlei/tasks/${encodeURIComponent(btn.dataset.xid)}`, { method: "DELETE" });
+          await loadState({ silent: true });
+          await loadXunleiRemoteTasks({ silent: true });
+          refreshLiveSurfaces();
+          showToast("已从迅雷删除任务");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "xunlei-tasks-refresh") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await loadXunleiRemoteTasks();
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
@@ -4710,6 +4998,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     state.pollTimer = setInterval(() => {
       if (document.hidden) return;
       loadState({ silent: true }).catch(() => {});
+      if (state.drawerMode === "sheet" && state.sheetTab === "xunlei" && state.data?.mode === "xunlei") {
+        loadXunleiRemoteTasks({ silent: true }).catch(() => {});
+      }
     }, 6000);
   }
 
