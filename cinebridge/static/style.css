@@ -2144,7 +2144,7 @@ dialog > #toast {
 
 .featured-main-tab.active {
   color: #171217;
-  background: var(--main-tab-accent, #ffffff);
+  background: #ffffff;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     0 8px 20px rgba(0, 0, 0, 0.28);

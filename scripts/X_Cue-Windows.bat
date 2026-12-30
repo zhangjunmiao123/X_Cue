@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title X_Cue 0.9.4
+title X_Cue 0.9.5
 set "PS_EXE=powershell.exe"
 where pwsh.exe >nul 2>nul
 if not errorlevel 1 (
