@@ -2,7 +2,7 @@
 
 把本仓库拖进你的 AI 编程工具（Antigravity / Cursor / Codex）时，AI 可通过本文件快速定位核心模块并安全扩展功能。
 
-> X_Cue 0.9.0 是 Cue 的迅雷改版：原 115 网盘接入（`p115.py`、扫码/目录 API、网页绑定流程）已移除。下载器只有 `xunlei.py`（官方迅雷 NAS 客户端 LocalNas）和可选旧版 `cd2.py`。不要重新引入 115 登录、Cookie 或云盘离线接口。
+> X_Cue 0.9.1 是 Cue 的迅雷改版：原 115 网盘接入（`p115.py`、扫码/目录 API、网页绑定流程）已移除。下载器只有 `xunlei.py`（官方迅雷 NAS 客户端 LocalNas）和可选旧版 `cd2.py`。不要重新引入 115 登录、Cookie 或云盘离线接口。
 
 ## 一、设计约束
 
@@ -23,4 +23,4 @@
   - `xunlei.py` 每次从官方迅雷客户端页面读取临时 `pan-auth`，不写入数据库或日志；新增敏感字段时必须同步更新核心的脱敏逻辑和测试。
 - `cinebridge/app.py`：FastAPI 本地 HTTP 接口与鉴权中间件（含 `/api/shortcut/*` 手机侧键识屏接口、自建片单 `/api/playlists*` 接口与脱敏诊断导出）。
 - `cinebridge/static/`：120Hz 弹簧物理 3D Cover Flow 海报舞台、搜索抽屉与设置弹窗前端实现。
-- `scripts/`：macOS / Linux (`install.sh`, `X_Cue-Mac.command`) 与 Windows (`install.ps1`, `X_Cue-Windows.bat`) 安装脚本，已指向 X_Cue 仓库；X_Cue 0.9.0 优先使用 Docker。
+- `scripts/`：macOS / Linux (`install.sh`, `X_Cue-Mac.command`) 与 Windows (`install.ps1`, `X_Cue-Windows.bat`) 安装脚本，已指向 X_Cue 仓库；X_Cue 0.9.1 优先使用 Docker。

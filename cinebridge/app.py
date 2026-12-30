@@ -1716,7 +1716,7 @@ def create_app(
     @app.get("/api/cue/featured")
     def cue_featured(request: Request, force: bool = False, group: str = ""):
         group_name = str(group or "").strip().lower()
-        if group_name not in ("movie", "tv", "anime"):
+        if group_name not in ("movie", "tv", "anime", "douban", "douban_annual"):
             group_name = ""
         payload = engine.featured.get_payload(force=force, group=group_name or None)
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
