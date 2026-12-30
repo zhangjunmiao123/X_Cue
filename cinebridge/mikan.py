@@ -1147,6 +1147,7 @@ def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
         f'<h1>{esc(title)}</h1>'
         f'{chips_html}{links_html}'
         '</div></section>'
+        '<div class="mk-divider" aria-hidden="true"></div>'
         '<section class="mk-panel mk-synopsis">'
         '<div class="mk-section-head"><h2>作品简介</h2></div>'
         f'<p>{esc(synopsis) if synopsis else "暂无简介"}</p>'
@@ -1182,6 +1183,7 @@ button{font:inherit}
 .mk-link{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border:1px solid rgba(255,212,138,.22);border-radius:999px;color:var(--gold);font-size:12px;background:rgba(255,212,138,.055);transition:background .16s ease,border-color .16s ease}
 .mk-link:hover{background:rgba(255,212,138,.12);border-color:rgba(255,212,138,.4)}
 .mk-link span{font-size:11px;opacity:.75}
+.mk-divider{height:1px;margin:16px 18px 0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.16) 16%,rgba(255,255,255,.16) 84%,transparent)}
 .mk-panel{margin-top:16px;padding:20px 22px;border:1px solid var(--line);border-radius:22px;background:var(--panel)}
 .mk-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:10px}
 .mk-section-head h2{margin:0;font-size:14px;font-weight:600;letter-spacing:.01em;color:#fffaf3}

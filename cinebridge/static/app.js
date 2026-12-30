@@ -261,6 +261,8 @@
     waitingCopyRids: new Set(),
     magnetCache: new Map(),
     magnetInflight: new Map(),
+    torrentStats: new Map(),
+    torrentStatsPending: new Set(),
     taskByRid: new Map(),
     cachedDiagText: "",
     drawerMode: "",
@@ -1787,7 +1789,7 @@
               data-poster="${esc(safePlaylistPoster(item.poster))}"
               data-query="${esc(item.searchQuery || item.title)}"
               data-anticipated="${item.anticipated ? "1" : "0"}"
-            >＋ 加入片单</button>
+            >${item.anticipated ? "＋ 加入片单并自动盯片" : "＋ 加入片单"}</button>
           </div>
           ${
             sourceUrl || doubanUrl || tmdbUrl
@@ -1904,7 +1906,14 @@
     if (!playlistDialog || !playlistDialogBody) return;
     const titleEl = $("#playlist-dialog-title", playlistDialog);
     const mode = state.playlistDialogMode || "manage";
-    if (titleEl) titleEl.textContent = mode === "picker" ? "加入片单" : "管理我的片单";
+    if (titleEl) {
+      titleEl.textContent =
+        mode === "picker"
+          ? state.playlistPickerItem?.monitorDefault
+            ? "自动盯片"
+            : "加入片单"
+          : "管理我的片单";
+    }
     const lists = customPlaylists();
     if (mode === "picker") {
       const item = state.playlistPickerItem;
@@ -1938,7 +1947,7 @@
         }
         <div class="playlist-monitor-options">
           <label class="playlist-monitor-option">
-            <input id="playlist-monitor-check" type="checkbox" ${item.anticipated ? "checked" : ""} />
+            <input id="playlist-monitor-check" type="checkbox" ${item.anticipated || item.monitorDefault ? "checked" : ""} />
             <span>加入后自动盯片<small>后台每 6 小时检查一次，发现片源会在片单中标记</small></span>
           </label>
           <label class="playlist-monitor-option">
@@ -2055,6 +2064,25 @@
     if (focusCreate) {
       window.setTimeout(() => $("#playlist-new-name", playlistDialog)?.focus(), 50);
     }
+  }
+
+  function openSearchMonitorPicker() {
+    const query = String(state.query || "").trim();
+    if (!query) {
+      showToast("请先搜索影片");
+      return;
+    }
+    openPlaylistDialog({
+      mode: "picker",
+      item: {
+        title: query,
+        year: null,
+        poster: "",
+        query,
+        anticipated: false,
+        monitorDefault: true,
+      },
+    });
   }
 
   function closePlaylistDialog() {
@@ -3257,14 +3285,14 @@
           </button>`;
       })
       .join("");
-    if (!genres.length) return fixedHtml;
+    if (!genres.length) return `<div class="featured-fixed-tabs">${fixedHtml}</div>`;
     const options = genres
       .map(
         (category) =>
           `<option value="${esc(category.id)}" ${activeGenre?.id === category.id ? "selected" : ""}>${esc(category.name)}</option>`,
       )
       .join("");
-    return `${fixedHtml}
+    return `<div class="featured-fixed-tabs">${fixedHtml}</div>
       <div class="featured-genre-nav" role="group" aria-label="更多类型切换">
         <button type="button" class="featured-genre-step" data-action="featured-genre-step" data-dir="-1" aria-label="上一个类型" title="上一个类型" ${genres.length <= 1 ? "disabled" : ""}>‹</button>
         <label class="featured-genre-picker">
@@ -4106,6 +4134,48 @@
     return { deduped: sorted, filtered };
   }
 
+  async function refreshSearchSeedStats(seq) {
+    const items = state.searchResults?.items || [];
+    const hashes = [
+      ...new Set(
+        items
+          .map((it) => String(it.info_hash || "").toLowerCase())
+          .filter((hash) => /^[0-9a-f]{40}$/.test(hash))
+      ),
+    ].slice(0, 24);
+    const missing = hashes.filter(
+      (hash) => !state.torrentStats.has(hash) && !state.torrentStatsPending.has(hash)
+    );
+    if (!missing.length) return;
+    missing.forEach((hash) => state.torrentStatsPending.add(hash));
+    try {
+      const payload = await api("/api/torrent/stats", {
+        method: "POST",
+        body: { info_hashes: missing },
+      });
+      const stats = payload?.stats && typeof payload.stats === "object" ? payload.stats : {};
+      for (const hash of missing) {
+        const stat = stats[hash];
+        state.torrentStats.set(hash, stat || null);
+        if (!stat) continue;
+        for (const it of items) {
+          if (String(it.info_hash || "").toLowerCase() !== hash) continue;
+          if (it.seeders === null || it.seeders === undefined) it.seeders = Number(stat.seeders) || 0;
+          if (it.leechers === null || it.leechers === undefined) it.leechers = Number(stat.leechers) || 0;
+          if (stat.source) it.seed_source = String(stat.source);
+        }
+      }
+      if (seq === state.searchSeq && state.drawerMode === "search") {
+        drawerContent.innerHTML = renderSearchDrawerHtml(false);
+        prewarmVisibleSearchMagnets(state.searchSeq);
+      }
+    } catch {
+      // Keep "unknown" on transient failures; the next search retries.
+    } finally {
+      missing.forEach((hash) => state.torrentStatsPending.delete(hash));
+    }
+  }
+
   function renderSearchDrawerHtml(animateRows = false) {
     const res = state.searchResults;
     const headTitle = `“${esc(state.query)}” 的高清片源`;
@@ -4160,8 +4230,11 @@
         if (seeders !== null) {
           const tone = seeders === 0 ? "danger" : seeders < 10 ? "warn" : "ok";
           const label = seeders === 0 ? "无做种" : `做种 ${seeders}`;
+          const seedTitle = it.seed_source
+            ? `公开 Tracker（${it.seed_source}）实时抓取，仅供参考`
+            : "Prowlarr 返回的当前做种人数";
           badges.push(
-            `<span class="badge quality ${tone}" title="Prowlarr 返回的当前做种人数">${label}</span>`
+            `<span class="badge quality ${tone}" title="${esc(seedTitle)}">${label}</span>`
           );
         } else {
           badges.push(
@@ -4237,11 +4310,11 @@
       state.filterRes !== "all" || state.filterFeature !== "all" || state.filterSize !== "all";
     if (!rows) {
       if (errors.length > 0 && deduped.length === 0) {
-        emptyHtml = `<div class="empty-row"><span>暂时无法获取片源，请稍后重试。</span><button type="button" class="ghost btn-sm" data-action="retry-search">重新搜索</button></div>`;
+        emptyHtml = `<div class="empty-row"><span>暂时无法获取片源，请稍后重试。</span><div class="empty-actions"><button type="button" class="ghost btn-sm" data-action="retry-search">重新搜索</button><button type="button" class="primary btn-sm" data-action="search-monitor">自动盯片</button></div></div>`;
       } else if (deduped.length > 0 && hasActiveFilters) {
         emptyHtml = `<div class="empty-row"><span>当前筛选条件下没有匹配片源，可清除筛选查看全部版本。</span><button type="button" class="ghost btn-sm" data-action="search-clear-filters">清除筛选 (${deduped.length})</button></div>`;
       } else {
-        emptyHtml = `<div class="empty-row"><span>未找到相关高清片源，试试更简短的中文片名或英文原名。</span><button type="button" class="ghost btn-sm" data-action="retry-search">忽略缓存并重搜</button></div>`;
+        emptyHtml = `<div class="empty-row"><span>未找到相关高清片源，试试更简短的中文片名或英文原名。</span><div class="empty-actions"><button type="button" class="ghost btn-sm" data-action="retry-search">忽略缓存并重搜</button><button type="button" class="primary btn-sm" data-action="search-monitor">自动盯片</button></div></div>`;
       }
     }
 
@@ -4251,10 +4324,10 @@
     const qualityHint =
       unknownSeedCount > 0
         ? `<div class="search-quality-note">${
-            seedKnownCount > 0
-              ? `${seedKnownCount} 条有做种数据；其余 ${unknownSeedCount} 条来源未提供做种数，无法判断做种速度。`
+          seedKnownCount > 0
+              ? `${seedKnownCount} 条已获取做种数据；其余 ${unknownSeedCount} 条未查到做种数，无法判断做种速度。`
               : `当前 ${unknownSeedCount} 条来源均未提供做种数，无法判断做种速度。`
-          }接入 Prowlarr 后可查看做种/下载中并按做种排序。</div>`
+          }接入 Prowlarr 可提高做种数据覆盖率，并查看下载中人数。</div>`
         : "";
     return `
       <div class="drawer-head">
@@ -4269,6 +4342,7 @@
             <button type="button" class="${state.filterRes === "2160" ? "active" : ""}" data-action="filter-res" data-res="2160">4K</button>
             <button type="button" class="${state.filterRes === "1080" ? "active" : ""}" data-action="filter-res" data-res="1080">1080P</button>
           </div>
+          <button type="button" class="ghost btn-sm" data-action="search-monitor" title="加入自建片单并自动盯片">自动盯片</button>
           <button type="button" class="ghost btn-sm" data-action="search-best" ${bestItem ? "" : "disabled"} title="按当前筛选与排序自动选择最佳片源">★ 一键最佳</button>
         </div>
         <button type="button" class="icon-close" data-action="close-drawer" aria-label="关闭">×</button>
@@ -5778,6 +5852,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         drawerContent.innerHTML = renderSearchDrawerHtml(true);
       }
       prewarmVisibleSearchMagnets(seq);
+      refreshSearchSeedStats(seq).catch(() => {});
     } catch (err) {
       if (seq !== state.searchSeq || err?.name === "AbortError") return;
       state.searchAbort = null;
@@ -6812,6 +6887,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         }
       } else if (action === "search-best") {
         await oneClickBestSearch(btn);
+      } else if (action === "search-monitor") {
+        openSearchMonitorPicker();
       } else if (action === "save-drive") {
         const dl = btn.dataset.downloader || state.data?.drive?.id;
         const conn = (state.data?.connections || []).find((item) => item.id === dl);

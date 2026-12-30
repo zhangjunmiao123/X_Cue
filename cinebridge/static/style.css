@@ -1095,6 +1095,13 @@ input[type="search"]::-webkit-search-results-decoration {
   flex-wrap: wrap;
 }
 
+.empty-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .task-progress {
   width: 100px;
   height: 4px;
@@ -2274,10 +2281,11 @@ dialog > #toast {
 }
 
 .featured-rail {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  width: max-content;
+  gap: 0;
+  width: 100%;
   max-width: 100%;
   margin: 0 auto;
   padding: 3px 4px;
@@ -2285,6 +2293,15 @@ dialog > #toast {
   overscroll-behavior-x: contain;
   scrollbar-width: none;
   scroll-snap-type: x proximity;
+}
+
+.featured-fixed-tabs {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: max-content;
 }
 
 .featured-rail::-webkit-scrollbar {
@@ -2353,10 +2370,12 @@ dialog > #toast {
 
 .featured-genre-nav {
   flex: none;
+  grid-column: 3;
+  justify-self: start;
   display: inline-flex;
   align-items: center;
   gap: 0;
-  margin-left: 18px;
+  margin-left: 22px;
   padding: 3px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 18px;
@@ -4530,5 +4549,21 @@ dialog > #toast {
     max-width: 100%;
     transform: none;
     pointer-events: auto;
+  }
+}
+
+@media (max-width: 1180px) {
+  .featured-rail {
+    display: flex;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .featured-fixed-tabs {
+    flex: none;
+  }
+
+  .featured-genre-nav {
+    margin-left: 16px;
   }
 }

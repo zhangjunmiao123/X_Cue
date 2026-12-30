@@ -61,6 +61,7 @@ from .featured import (
     valid_simkl_image_token,
 )
 from .mikan import fetch_mikan_image, render_mikan_embed, valid_mikan_image_rel
+from .tracker_stats import fetch_tracker_stats
 from .engine import DEFAULT_PUBLIC_GATEWAY, DRIVE_KINDS, Engine
 from .xunlei import XunleiDirect
 
@@ -463,6 +464,10 @@ class TmdbTokenBody(Model):
 
 class PlaylistBody(Model):
     name: str = Field(min_length=1, max_length=40)
+
+
+class TorrentStatsBody(Model):
+    info_hashes: list[str] = Field(default_factory=list, max_length=48)
 
 
 class PlaylistItemBody(Model):
@@ -1050,6 +1055,11 @@ def create_app(
         if alternates:
             return engine.search(q_clean, alternates[:4], force=force)
         return engine.search(q_clean, force=force)
+
+    @app.post("/api/torrent/stats")
+    def torrent_stats(body: TorrentStatsBody):
+        stats = fetch_tracker_stats(body.info_hashes)
+        return {"stats": stats, "source": "open.tracker.cl", "approximate": True}
 
     @app.post("/api/import")
     def import_resource(body: Import):
