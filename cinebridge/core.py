@@ -471,6 +471,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS custom_list_items(id TEXT PRIMARY KEY, list_id TEXT NOT NULL,
                   title TEXT NOT NULL, year INTEGER NOT NULL DEFAULT 0, poster TEXT NOT NULL DEFAULT '',
                   query TEXT NOT NULL DEFAULT '',
+                  monitor INTEGER NOT NULL DEFAULT 0, auto_download INTEGER NOT NULL DEFAULT 0,
+                  status TEXT NOT NULL DEFAULT '', best_magnet TEXT NOT NULL DEFAULT '',
+                  best_name TEXT NOT NULL DEFAULT '', best_resolution INTEGER NOT NULL DEFAULT 0,
+                  last_search REAL NOT NULL DEFAULT 0, task_id TEXT NOT NULL DEFAULT '',
+                  last_error TEXT NOT NULL DEFAULT '',
                   created REAL NOT NULL, UNIQUE(list_id, title, year));
                 CREATE INDEX IF NOT EXISTS idx_resources_source_created ON resources(source_id, created DESC);
                 CREATE INDEX IF NOT EXISTS idx_resources_created ON resources(created);
@@ -493,6 +498,19 @@ class Store:
                 custom_item_columns = {r[1] for r in db.execute("PRAGMA table_info(custom_list_items)")}
                 if "query" not in custom_item_columns:
                     db.execute("ALTER TABLE custom_list_items ADD COLUMN query TEXT NOT NULL DEFAULT ''")
+                for column, ddl in (
+                    ("monitor", "INTEGER NOT NULL DEFAULT 0"),
+                    ("auto_download", "INTEGER NOT NULL DEFAULT 0"),
+                    ("status", "TEXT NOT NULL DEFAULT ''"),
+                    ("best_magnet", "TEXT NOT NULL DEFAULT ''"),
+                    ("best_name", "TEXT NOT NULL DEFAULT ''"),
+                    ("best_resolution", "INTEGER NOT NULL DEFAULT 0"),
+                    ("last_search", "REAL NOT NULL DEFAULT 0"),
+                    ("task_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("last_error", "TEXT NOT NULL DEFAULT ''"),
+                ):
+                    if column not in custom_item_columns:
+                        db.execute(f"ALTER TABLE custom_list_items ADD COLUMN {column} {ddl}")
         except PermissionError as exc:
             raise PermissionError(perm_msg) from exc
         except sqlite3.OperationalError as exc:
@@ -780,7 +798,8 @@ class Store:
 
     def _custom_list_items(self, db, list_id):
         rows = db.execute(
-            "SELECT id, title, year, poster, query, created FROM custom_list_items "
+            "SELECT id, title, year, poster, query, monitor, auto_download, status, best_magnet, "
+            "best_name, best_resolution, last_search, task_id, last_error, created FROM custom_list_items "
             "WHERE list_id=? ORDER BY created ASC, rowid ASC",
             (list_id,),
         ).fetchall()
@@ -791,6 +810,15 @@ class Store:
                 "year": row["year"] or None,
                 "poster": row["poster"],
                 "query": row["query"],
+                "monitor": bool(row["monitor"]),
+                "auto_download": bool(row["auto_download"]),
+                "status": row["status"],
+                "best_magnet": row["best_magnet"],
+                "best_name": row["best_name"],
+                "best_resolution": row["best_resolution"],
+                "last_search": row["last_search"],
+                "task_id": row["task_id"],
+                "last_error": row["last_error"],
                 "created": row["created"],
             }
             for row in rows
@@ -854,7 +882,16 @@ class Store:
             db.execute("DELETE FROM custom_list_items WHERE list_id=?", (list_id,))
             db.execute("DELETE FROM custom_lists WHERE id=?", (list_id,))
 
-    def add_custom_playlist_item(self, list_id, title, year=None, poster="", query=""):
+    def add_custom_playlist_item(
+        self,
+        list_id,
+        title,
+        year=None,
+        poster="",
+        query="",
+        monitor=False,
+        auto_download=False,
+    ):
         clean_title = re.sub(r"\s+", " ", str(title or "")).strip()
         if not 1 <= len(clean_title) <= 200:
             raise ValueError("影片名称需为 1 至 200 个字符")
@@ -868,6 +905,8 @@ class Store:
         if clean_year and not 1880 <= clean_year <= 2200:
             raise ValueError("影片年份格式不正确")
         clean_poster = self._safe_custom_list_poster(poster)
+        monitor = bool(monitor or auto_download)
+        auto_download = bool(auto_download and monitor)
         now = time.time()
         with self.write_db() as db:
             if not db.execute("SELECT 1 FROM custom_lists WHERE id=?", (list_id,)).fetchone():
@@ -885,9 +924,20 @@ class Store:
                 raise ValueError("这部影片已在片单中")
             item_id = uuid.uuid4().hex
             db.execute(
-                "INSERT INTO custom_list_items(id, list_id, title, year, poster, query, created) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (item_id, list_id, clean_title, clean_year, clean_poster, clean_query, now),
+                "INSERT INTO custom_list_items(id, list_id, title, year, poster, query, monitor, "
+                "auto_download, status, created) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    item_id,
+                    list_id,
+                    clean_title,
+                    clean_year,
+                    clean_poster,
+                    clean_query,
+                    1 if monitor else 0,
+                    1 if auto_download else 0,
+                    "waiting" if monitor else "",
+                    now,
+                ),
             )
             db.execute("UPDATE custom_lists SET updated=? WHERE id=?", (now, list_id))
             return {
@@ -896,6 +946,15 @@ class Store:
                 "year": clean_year or None,
                 "poster": clean_poster,
                 "query": clean_query,
+                "monitor": monitor,
+                "auto_download": auto_download,
+                "status": "waiting" if monitor else "",
+                "best_magnet": "",
+                "best_name": "",
+                "best_resolution": 0,
+                "last_search": 0,
+                "task_id": "",
+                "last_error": "",
                 "created": now,
             }
 
@@ -909,6 +968,69 @@ class Store:
             if not deleted:
                 raise ValueError("片单条目不存在")
             db.execute("UPDATE custom_lists SET updated=? WHERE id=?", (time.time(), list_id))
+
+    def set_custom_playlist_item_monitor(
+        self, list_id, item_id, monitor=None, auto_download=None
+    ):
+        with self.write_db() as db:
+            row = db.execute(
+                "SELECT * FROM custom_list_items WHERE id=? AND list_id=?", (item_id, list_id)
+            ).fetchone()
+            if not row:
+                raise ValueError("片单条目不存在")
+            new_monitor = bool(row["monitor"]) if monitor is None else bool(monitor)
+            new_auto = bool(row["auto_download"]) if auto_download is None else bool(auto_download)
+            if auto_download is True and not new_monitor:
+                new_monitor = True
+            if not new_monitor:
+                new_auto = False
+            old_monitor = bool(row["monitor"])
+            old_auto = bool(row["auto_download"])
+            status = str(row["status"] or "")
+            last_search = float(row["last_search"] or 0)
+            if new_monitor and (not old_monitor or new_auto != old_auto):
+                status = "waiting"
+                last_search = 0
+            elif not new_monitor:
+                status = ""
+                last_search = 0
+            db.execute(
+                "UPDATE custom_list_items SET monitor=?, auto_download=?, status=?, last_search=?, "
+                "last_error=CASE WHEN ?=0 THEN '' ELSE last_error END WHERE id=?",
+                (1 if new_monitor else 0, 1 if new_auto else 0, status, last_search, 1 if new_monitor else 0, item_id),
+            )
+            db.execute("UPDATE custom_lists SET updated=? WHERE id=?", (time.time(), list_id))
+            saved = db.execute(
+                "SELECT * FROM custom_list_items WHERE id=? AND list_id=?", (item_id, list_id)
+            ).fetchone()
+            return self._custom_list_item_from_row(saved)
+
+    def _custom_list_item_from_row(self, row):
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "year": row["year"] or None,
+            "poster": row["poster"],
+            "query": row["query"],
+            "monitor": bool(row["monitor"]),
+            "auto_download": bool(row["auto_download"]),
+            "status": row["status"],
+            "best_magnet": row["best_magnet"],
+            "best_name": row["best_name"],
+            "best_resolution": row["best_resolution"],
+            "last_search": row["last_search"],
+            "task_id": row["task_id"],
+            "last_error": row["last_error"],
+            "created": row["created"],
+        }
+
+    def monitor_custom_playlist_items(self):
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT i.* FROM custom_list_items i JOIN custom_lists l ON l.id=i.list_id "
+                "WHERE i.monitor=1 ORDER BY i.created ASC, i.rowid ASC"
+            ).fetchall()
+        return [self._custom_list_item_from_row(row) for row in rows]
 
     def enqueue(self, title, magnet, downloader_id, root, target=""):
         canonical_magnet, h = normalize_magnet(magnet)

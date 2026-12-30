@@ -87,7 +87,7 @@ class Engine:
             connection["config"]
         )
 
-    def search(self, query, alternates=None):
+    def search(self, query, alternates=None, force=False):
         results = self.store.imported_resources(query)
         errors = []
         active_sources = [
@@ -118,7 +118,7 @@ class Engine:
         now = time.time()
         with self.lock:
             cached = self._search_cache.get(cache_key)
-            if cached and now - cached[0] < self.SEARCH_CACHE_TTL:
+            if not force and cached and now - cached[0] < self.SEARCH_CACHE_TTL:
                 return {"items": results + [dict(x) for x in cached[1]], "errors": []}
 
         # 若搜索词是“中文 + 空格 + 数字”（如 "沙丘 2"），优先用紧凑词 "沙丘2" 补充检索避免网关空格分词丢失主片源
@@ -169,7 +169,7 @@ class Engine:
             finally:
                 source.http.close()
 
-        if not errors:
+        if not errors and remote_items:
             with self.lock:
                 if len(self._search_cache) >= 128:
                     cutoff = time.time() - self.SEARCH_CACHE_TTL
@@ -793,6 +793,92 @@ class Engine:
                             "UPDATE watchlist SET last_search=? WHERE id=? AND status='waiting'",
                             (short_retry_ts, item["id"]),
                         )
+
+        self._search_playlist_monitors(drive_conns, drive_ids, mode, quality_pref)
+
+    def _search_playlist_monitors(self, drive_conns, drive_ids, mode, quality_pref):
+        magnet_mode = mode == "magnet"
+        preferred_drive = next(
+            (c for c in drive_conns if c.get("kind") == "xunlei" and c.get("enabled")),
+            drive_conns[0] if drive_conns else None,
+        )
+        for item in self.store.monitor_custom_playlist_items():
+            if self.stop_event.is_set():
+                break
+            now = time.time()
+            if item["status"] != "waiting" or now - item["last_search"] < 6 * 3600:
+                continue
+            query = item.get("query") or item["title"]
+            try:
+                search_res = self.search(query)
+            except Exception:
+                search_res = {"items": [], "errors": [{"source": "搜索", "message": "搜索失败"}]}
+            items_found = search_res.get("items") or []
+            errors = search_res.get("errors") or []
+            had_error = bool(errors) and not items_found
+            candidate = choose_candidate(
+                query,
+                item.get("year"),
+                items_found,
+                allow_single_episode=False,
+                quality_pref=quality_pref,
+            )
+            short_retry_ts = now - 6 * 3600 + 180
+            if not candidate:
+                with self.store.write_db() as db:
+                    db.execute(
+                        "UPDATE custom_list_items SET last_search=?, last_error=? "
+                        "WHERE id=? AND status='waiting' AND monitor=1",
+                        (
+                            short_retry_ts if had_error else now,
+                            str(errors[0].get("message") or "")[:200] if errors else "",
+                            item["id"],
+                        ),
+                    )
+                continue
+            want_auto_dl = bool(item.get("auto_download")) and preferred_drive is not None and not magnet_mode
+            try:
+                if want_auto_dl:
+                    target_did = preferred_drive["id"]
+                    if target_did not in drive_ids:
+                        raise ValueError("下载连接不可用")
+                    task = self.enqueue_resource(candidate["id"], target_did)
+                    with self.store.write_db() as db:
+                        db.execute(
+                            "UPDATE custom_list_items SET status='queued',task_id=?,best_name=?,"
+                            "best_resolution=?,best_magnet='',last_search=?,last_error='' "
+                            "WHERE id=? AND status='waiting' AND monitor=1",
+                            (
+                                task.get("id", ""),
+                                str(candidate.get("name") or candidate.get("title") or query)[:300],
+                                int(candidate.get("resolution") or 0),
+                                now,
+                                item["id"],
+                            ),
+                        )
+                    self.wake()
+                else:
+                    magnet = self.resolve(candidate["id"])
+                    with self.store.write_db() as db:
+                        db.execute(
+                            "UPDATE custom_list_items SET status='ready',best_magnet=?,best_name=?,"
+                            "best_resolution=?,last_search=?,last_error='' "
+                            "WHERE id=? AND status='waiting' AND monitor=1",
+                            (
+                                magnet,
+                                str(candidate.get("name") or candidate.get("title") or query)[:300],
+                                int(candidate.get("resolution") or 0),
+                                now,
+                                item["id"],
+                            ),
+                        )
+            except Exception:
+                with self.store.write_db() as db:
+                    db.execute(
+                        "UPDATE custom_list_items SET last_search=?, last_error=? "
+                        "WHERE id=? AND status='waiting' AND monitor=1",
+                        (short_retry_ts, "自动盯片处理失败，稍后重试", item["id"]),
+                    )
 
     def _arm_empty_title_repair(self):
         """Reset sync cooldown on startup for subscriptions whose watchlist has v2.0.0 empty titles."""

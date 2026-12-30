@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 from cinebridge.app import create_app
 from cinebridge.core import Store
+from cinebridge.engine import Engine
 
 
 def test_custom_playlists_store_crud_and_validation(tmp_path):
@@ -98,3 +99,42 @@ def test_custom_playlists_are_read_only_in_demo_mode(tmp_path):
     assert client.get("/api/playlists").json() == []
     assert client.get("/api/cue/state").json()["playlists"] == []
     assert client.post("/api/playlists", json={"name": "演示"}).status_code == 403
+
+
+def test_custom_playlist_monitor_and_engine_find_source(tmp_path):
+    store = Store(tmp_path)
+    playlist = store.create_custom_playlist("最受期待")
+    item = store.add_custom_playlist_item(
+        playlist["id"], "Dune", 2024, query="Dune", monitor=True
+    )
+    assert item["monitor"] is True
+    assert item["status"] == "waiting"
+    toggled = store.set_custom_playlist_item_monitor(
+        playlist["id"], item["id"], monitor=True, auto_download=True
+    )
+    assert toggled["auto_download"] is True
+    assert store.set_custom_playlist_item_monitor(
+        playlist["id"], item["id"], monitor=False
+    )["status"] == ""
+
+    store.set_custom_playlist_item_monitor(playlist["id"], item["id"], monitor=True)
+    engine = Engine(store)
+    resource = store.cache_resource(
+        {
+            "title": "Dune",
+            "name": "Dune.2024.1080p.BluRay.x264",
+            "year": 2024,
+            "resolution": 1080,
+            "size": 8 * 1024**3,
+            "magnet": "magnet:?xt=urn:btih:" + "7a" * 20,
+            "format": "magnet",
+        },
+        "test",
+    )
+    engine.search = lambda query, alternates=None, force=False: {"items": [resource], "errors": []}
+    engine.resolve = lambda rid: resource["magnet"]
+    engine.search_waiting()
+    saved = store.custom_playlist(playlist["id"])["items"][0]
+    assert saved["status"] == "ready"
+    assert saved["best_resolution"] == 1080
+    assert saved["best_magnet"].startswith("magnet:?xt=urn:btih:")

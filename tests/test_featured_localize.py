@@ -92,7 +92,7 @@ def test_localizer_prefers_tmdb_chinese_metadata(tmp_path):
     )
     item = _simkl_item()
     assert localizer.enrich_many([item]) == 1
-    assert len(requests) == 1
+    assert len([request for request in requests if request.url.path == "/3/search/movie"]) == 1
 
     localized = localizer.apply([item])[0]
     assert localized["title"] == "沙丘3"
@@ -339,7 +339,8 @@ def test_tmdb_media_type_falls_back_for_ambiguous_anime_format(tmp_path):
         if request.url.host == "mikanime.tv":
             return httpx.Response(200, text="<html></html>")
         assert request.url.host == "api.tmdb.org"
-        paths.append(request.url.path)
+        if request.url.path.startswith("/3/search/"):
+            paths.append(request.url.path)
         if request.url.path == "/3/search/tv":
             return httpx.Response(200, json={"results": []})
         if request.url.path == "/3/search/movie":
@@ -651,7 +652,8 @@ def test_tmdb_uses_english_search_to_match_localized_result_id(tmp_path):
 
     def handler(request: httpx.Request) -> httpx.Response:
         language = request.url.params["language"]
-        languages.append(language)
+        if request.url.path.startswith("/3/search/"):
+            languages.append(language)
         if language == "en-US":
             row = {
                 "id": 7,

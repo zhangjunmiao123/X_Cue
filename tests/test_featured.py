@@ -308,7 +308,7 @@ def test_simkl_movie_tv_fixed_top_and_genre_categories(tmp_path):
     assert "/movies/new/most-anticipated/" in requested_paths
     assert "/movies/all/top-rated/all-years/" in requested_paths
     assert "/tv/all/popular-today/" in requested_paths
-    assert "/tv/all/popular/all-years/" in requested_paths
+    assert "/tv/all/this-year/" in requested_paths
     assert "/movies/action/" in requested_paths
     first = payload["categories"][0]["items"][0]
     assert first["title"] == "Site 1"
@@ -331,7 +331,7 @@ class StaticSource:
         self.refreshed = False
         self.force_calls = []
 
-    def get_payload(self, force=False):
+    def get_payload(self, force=False, group=None):
         self.force_calls.append(force)
         return {
             "source": self.source_id,

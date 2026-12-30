@@ -38,7 +38,7 @@ MIKAN_SEARCH_URL = "https://mikanime.tv/Home/Search"
 TMDB_API_BASE = "https://api.tmdb.org"
 TMDB_TOKEN_ENVS = ("X_CUE_TMDB_TOKEN", "TMDB_READ_ACCESS_TOKEN")
 TMDB_TOKEN_SETTING = "tmdb_read_access_token_encrypted"
-TMDB_LOCALE_VERSION = 4
+TMDB_LOCALE_VERSION = 5
 
 
 def _board_title_with_count(title: str, count: int) -> str:
@@ -579,7 +579,7 @@ class DailyFeaturedSource:
     cache_key = ""
     # Bump when the per-item payload shape changes so today's cached payload is
     # replaced instead of being served without the new fields.
-    CACHE_VERSION = 6
+    CACHE_VERSION = 7
     RETRY_DELAY = 15 * 60
 
     def __init__(self, store, client_factory=None, clock=None):
@@ -944,11 +944,11 @@ class SimklFeatured(DailyFeaturedSource):
                     "id": "tv_popular",
                     "group": "tv",
                     "kind": "tv",
-                    "path": "/tv/all/popular/all-years/",
-                    "name": "全年代热门",
-                    "subtitle": "Simkl 全年代人气剧集",
-                    "board_title": f"全年代热门剧集 TOP {FEATURED_TOP_LIMIT}",
-                    "eyebrow": "SIMKL ALL-TIME POPULAR",
+                    "path": "/tv/all/this-year/",
+                    "name": "今年热门",
+                    "subtitle": "Simkl 今年人气剧集",
+                    "board_title": f"今年热门剧集 TOP {FEATURED_TOP_LIMIT}",
+                    "eyebrow": "SIMKL THIS YEAR",
                     "genre_label": "",
                     "limit": FEATURED_TOP_LIMIT,
                 },
@@ -1737,6 +1737,12 @@ class FeaturedLocalizer:
                                 if value and (field in ("title", "overview") or not best.get(field)):
                                     best[field] = value
                 if best:
+                    details = self._tmdb_details(
+                        client, best.get("tmdb_id"), best.get("tmdb_media_type") or media_type
+                    )
+                    for field, value in details.items():
+                        if value and not best.get(field):
+                            best[field] = value
                     return best
         return {}
 
@@ -1835,6 +1841,72 @@ class FeaturedLocalizer:
             result["tmdb_original_title"] = original_title
         return result
 
+    def _tmdb_details(self, client, tmdb_id, media_type: str) -> dict:
+        if not tmdb_id or media_type not in ("movie", "tv"):
+            return {}
+        try:
+            payload = self._tmdb_get(
+                client,
+                f"/3/{media_type}/{tmdb_id}",
+                {"language": "zh-CN", "append_to_response": "credits"},
+            )
+        except Exception:
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        result: dict = {}
+        year = _year_from_value(
+            payload.get("first_air_date" if media_type == "tv" else "release_date")
+        )
+        if year:
+            result["year"] = year
+        runtime = payload.get("runtime")
+        if not runtime and media_type == "tv":
+            episodes_runtime = payload.get("episode_run_time") or []
+            runtime = episodes_runtime[0] if episodes_runtime else None
+        if runtime:
+            result["duration_minutes"] = _minutes_value(runtime)
+        if media_type == "tv" and payload.get("number_of_episodes"):
+            result["episodes_total"] = int(payload.get("number_of_episodes") or 0)
+        genres = [
+            str(value.get("name") or "").strip()
+            for value in payload.get("genres") or []
+            if isinstance(value, dict) and str(value.get("name") or "").strip()
+        ]
+        if genres:
+            result["genres"] = genres
+        countries = [
+            str(value.get("name") or "").strip()
+            for value in payload.get("production_countries") or []
+            if isinstance(value, dict) and str(value.get("name") or "").strip()
+        ]
+        if not countries:
+            countries = [str(value).strip() for value in payload.get("origin_country") or [] if str(value).strip()]
+        if countries:
+            result["region"] = " / ".join(countries[:2])
+        credits = payload.get("credits") or {}
+        directors = [
+            str(member.get("name") or "").strip()
+            for member in credits.get("crew") or []
+            if isinstance(member, dict)
+            and str(member.get("job") or "").casefold() == "director"
+            and str(member.get("name") or "").strip()
+        ]
+        if directors:
+            result["directors"] = directors[:5]
+        actors = [
+            str(member.get("name") or "").strip()
+            for member in credits.get("cast") or []
+            if isinstance(member, dict) and str(member.get("name") or "").strip()
+        ]
+        if actors:
+            result["actors"] = actors[:8]
+        if _has_cjk(payload.get("title") or payload.get("name")):
+            result["title"] = str(payload.get("title") or payload.get("name"))
+        if _has_cjk(payload.get("overview")):
+            result["overview"] = _clean_text(payload.get("overview"), limit=1600)
+        return result
+
     def _fetch_metadata(self, client, item: dict) -> dict:
         source = str(item.get("source") or "")
         fmt = str(item.get("format") or "")
@@ -1867,6 +1939,12 @@ class FeaturedLocalizer:
                     entry["overview"] = tmdb["overview"]
                 for field in (
                     "genres",
+                    "year",
+                    "region",
+                    "directors",
+                    "actors",
+                    "episodes_total",
+                    "duration_minutes",
                     "tmdb_id",
                     "tmdb_media_type",
                     "tmdb_url",
@@ -2325,7 +2403,7 @@ class FeaturedHub:
             with contextlib.suppress(Exception):
                 self.get_payload()
 
-    def get_payload(self, force: bool = False):
+    def get_payload(self, force: bool = False, group: str | None = None):
         anilist = self.anilist.get_payload(force=force)
         simkl = self.simkl.get_payload(force=force)
         source_categories = list(anilist.get("categories") or []) + list(simkl.get("categories") or [])
@@ -2338,8 +2416,13 @@ class FeaturedHub:
                         for item in (category.get("items") or [])
                     ]
                 )
+        selected_categories = [
+            category
+            for category in source_categories
+            if not group or category.get("group") == group
+        ]
         categories = []
-        for category in source_categories:
+        for category in selected_categories:
             localized = dict(category)
             localized["items"] = self.localizer.apply(category.get("items") or [])
             categories.append(localized)

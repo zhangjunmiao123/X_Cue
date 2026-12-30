@@ -257,3 +257,49 @@ def test_prowlarr_error_is_sanitized_and_config_is_strict(tmp_path):
     ):
         with pytest.raises(ValueError):
             store.save_connection({"name": "Prowlarr", "kind": "prowlarr", "config": config})
+
+
+def test_prowlarr_download_url_fallback_and_quality_fields():
+    torrent = (
+        b"d8:announce8:http://x4:infod6:lengthi1e4:name4:test12:piece lengthi16384e6:pieces20:"
+        + b"a" * 20
+        + b"ee"
+    )
+    requests = []
+
+    def handle(r):
+        requests.append(str(r.url))
+        if r.url.path == "/api/v1/search":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Dune.2024.1080p.BluRay",
+                            "size": 8000000000,
+                            "guid": "download-guid",
+                            "downloadUrl": "http://prowlarr.local:9696/dl/1.torrent",
+                            "indexer": "ExampleIndexer",
+                            "seeders": 42,
+                            "leechers": 3,
+                            "publishDate": "2026-12-30T10:00:00Z",
+                        }
+                    ]
+                },
+            )
+        assert r.url.path == "/dl/1.torrent"
+        assert r.headers["X-Api-Key"] == "prowlarr-api-key"
+        return httpx.Response(200, content=torrent)
+
+    src = connectors.ProwlarrSource(
+        {"url": "http://prowlarr.local:9696", "token": "prowlarr-api-key"},
+        httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    result = src.search("Dune")
+    assert len(result) == 1
+    assert result[0]["magnet"].startswith("magnet:?xt=urn:btih:")
+    assert result[0]["indexer"] == "ExampleIndexer"
+    assert result[0]["seeders"] == 42
+    assert result[0]["leechers"] == 3
+    assert result[0]["published_at"].startswith("2026-12-30")
+    assert any(url.endswith("/dl/1.torrent") for url in requests)

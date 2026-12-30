@@ -1,6 +1,8 @@
 import base64
 import contextlib
+import hashlib
 import hmac
+import json
 import os
 import posixpath
 import re
@@ -16,6 +18,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -467,6 +470,13 @@ class PlaylistItemBody(Model):
     year: int | None = Field(default=None, ge=1880, le=2200)
     poster: str = Field(default="", max_length=512)
     query: str = Field(default="", max_length=200)
+    monitor: bool = False
+    auto_download: bool = False
+
+
+class PlaylistMonitorBody(Model):
+    monitor: bool | None = None
+    auto_download: bool | None = None
 
 
 class RetryOptions(Model):
@@ -570,6 +580,7 @@ def create_app(
     app = FastAPI(
         title="X_Cue", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.state.store, app.state.engine = store, engine
     auth_guard_lock = threading.Lock()
     auth_failures: dict[str, dict[str, float | int]] = {}
@@ -1005,7 +1016,7 @@ def create_app(
                     adapter.http.close()
 
     @app.get("/api/search")
-    def search(q: str = "", alt: str = ""):
+    def search(q: str = "", alt: str = "", force: bool = False):
         q_clean = q.strip()
         if not 1 <= len(q_clean) <= 100:
             raise ValueError("请输入 1 至 100 字的关键词")
@@ -1015,8 +1026,8 @@ def create_app(
             if text and len(text) <= 100 and text not in alternates:
                 alternates.append(text)
         if alternates:
-            return engine.search(q_clean, alternates[:4])
-        return engine.search(q_clean)
+            return engine.search(q_clean, alternates[:4], force=force)
+        return engine.search(q_clean, force=force)
 
     @app.post("/api/import")
     def import_resource(body: Import):
@@ -1247,7 +1258,28 @@ def create_app(
     @app.post("/api/playlists/{list_id}/items")
     def playlist_item_add(list_id: str, body: PlaylistItemBody):
         _guard_demo()
-        return store.add_custom_playlist_item(list_id, body.title, body.year, body.poster, body.query)
+        item = store.add_custom_playlist_item(
+            list_id,
+            body.title,
+            body.year,
+            body.poster,
+            body.query,
+            monitor=body.monitor,
+            auto_download=body.auto_download,
+        )
+        if body.monitor or body.auto_download:
+            engine.trigger_search_async()
+        return item
+
+    @app.post("/api/playlists/{list_id}/items/{item_id}/monitor")
+    def playlist_item_monitor(list_id: str, item_id: str, body: PlaylistMonitorBody):
+        _guard_demo()
+        item = store.set_custom_playlist_item_monitor(
+            list_id, item_id, monitor=body.monitor, auto_download=body.auto_download
+        )
+        if item.get("monitor"):
+            engine.trigger_search_async()
+        return item
 
     @app.delete("/api/playlists/{list_id}/items/{item_id}")
     def playlist_item_remove(list_id: str, item_id: str):
@@ -1637,8 +1669,17 @@ def create_app(
         }
 
     @app.get("/api/cue/featured")
-    def cue_featured(force: bool = False):
-        return engine.featured.get_payload(force=force)
+    def cue_featured(request: Request, force: bool = False, group: str = ""):
+        group_name = str(group or "").strip().lower()
+        if group_name not in ("movie", "tv", "anime"):
+            group_name = ""
+        payload = engine.featured.get_payload(force=force, group=group_name or None)
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=0, must-revalidate", "Vary": "Accept-Encoding"}
+        if not force and request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        return Response(content=body, media_type="application/json; charset=utf-8", headers=headers)
 
     @app.post("/api/cue/tmdb-token")
     def set_cue_tmdb_token(body: TmdbTokenBody):

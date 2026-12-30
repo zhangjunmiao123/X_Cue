@@ -244,6 +244,8 @@
     query: "",
     searchFilledFromCard: false,
     filterRes: "all",
+    filterFeature: "all",
+    filterSize: "all",
     searching: false,
     searchResults: null,
     searchSeq: 0,
@@ -305,6 +307,12 @@
     let grainPattern = null;
 
     function clonePalette(p) {
+      const boardMeta =
+        statusTone === "ok"
+          ? `${baseMeta ? `${baseMeta} · ` : ""}已入库迅雷`
+          : statusTone === "blue"
+            ? `${baseMeta ? `${baseMeta} · ` : ""}正在入库迅雷`
+            : baseMeta;
       return {
         base: [...p.base],
         glow1: [...p.glow1],
@@ -927,7 +935,12 @@
       const bSub = /中文字幕|中字|简繁|双语|杜比视界|dovi/i.test(b.name || "") ? 1 : 0;
       if (aSub !== bSub) return bSub - aSub;
 
-      // 5) 合理体积排序
+      // 5) Prowlarr 做种数
+      const aSeed = Number(a.seeders) || 0;
+      const bSeed = Number(b.seeders) || 0;
+      if (aSeed !== bSeed) return bSeed - aSeed;
+
+      // 6) 合理体积排序
       return parseSizeBytes(b) - parseSizeBytes(a);
     });
   }
@@ -1393,6 +1406,27 @@
       : FEATURED_GROUPS_FALLBACK;
   }
 
+  const featuredGroupLoads = new Map();
+
+  function featuredRequestGroup() {
+    return ["movie", "tv", "anime"].includes(state.featuredGroup) ? state.featuredGroup : "movie";
+  }
+
+  async function ensureFeaturedGroupLoaded(groupId) {
+    if (!["movie", "tv", "anime"].includes(groupId)) return state.featured;
+    if ((state.featured?.categories || []).some((category) => category.group === groupId)) return state.featured;
+    if (featuredGroupLoads.has(groupId)) return featuredGroupLoads.get(groupId);
+    const request = api(`/api/cue/featured?group=${encodeURIComponent(groupId)}`)
+      .then((payload) => {
+        if (payload && Array.isArray(payload.categories)) mergeFeaturedPayload(payload);
+        syncFeaturedCategory();
+        return state.featured;
+      })
+      .finally(() => featuredGroupLoads.delete(groupId));
+    featuredGroupLoads.set(groupId, request);
+    return request;
+  }
+
   function syncFeaturedGroup() {
     const groups = featuredGroups();
     if (!groups.some((group) => group.id === state.featuredGroup)) {
@@ -1480,6 +1514,9 @@
       if (!matchedTask && original) {
         matchedTask = byCleanTitle.get(cleanMovieTitle(original).toLowerCase()) || null;
       }
+      if (!matchedTask && raw.search_query) {
+        matchedTask = byCleanTitle.get(cleanMovieTitle(raw.search_query).toLowerCase()) || null;
+      }
       let statusTone = "";
       let metaText = baseMeta;
       if (isXunleiMode && matchedTask?.status === "completed") {
@@ -1499,7 +1536,7 @@
         searchQuery: raw.search_query || raw.english_title || raw.original_title || title,
         year: raw.year || null,
         metaText,
-        boardMeta: baseMeta,
+        boardMeta,
         statusTone,
         poster: raw.poster || makeFallbackPoster(title, raw.year),
         paletteKey: raw.paletteKey || "",
@@ -1532,6 +1569,7 @@
         source: raw.source || category.source || "",
         banner: raw.banner || "",
         isSchedule,
+        anticipated: category.id === "movie_anticipated",
         episode: raw.episode || 0,
         airingAt: raw.airing_at || 0,
       };
@@ -1591,12 +1629,19 @@
     if (item.formatLabel) chips.push(item.formatLabel);
     if (item.rating) chips.push(`★ ${Number(item.rating).toFixed(1)}`);
     if (item.doubanRating) chips.push(`豆瓣 ${item.doubanRating}`);
-    const facts = featuredDetailFacts(item)
-      .map(
-        ([label, value]) =>
-          `<div class="featured-detail-fact"><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`
-      )
-      .join("");
+    if (item.statusTone === "ok") chips.push("已入库迅雷");
+    else if (item.statusTone === "blue") chips.push("正在入库迅雷");
+    const summaryParts = [];
+    if (item.year) summaryParts.push(String(item.year));
+    if (item.genreLabels?.length) summaryParts.push(item.genreLabels.join(" / "));
+    if (item.tmdbRating) {
+      const votes = item.tmdbVotes ? `（${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分）` : "";
+      summaryParts.push(`TMDB ${Number(item.tmdbRating).toFixed(1)}${votes}`);
+    }
+    if (item.directors?.length) summaryParts.push(`导演 ${item.directors.slice(0, 3).join(" / ")}`);
+    if (item.actors?.length) summaryParts.push(`主演 ${item.actors.slice(0, 6).join(" / ")}`);
+    if (item.durationMinutes) summaryParts.push(`${item.durationMinutes} 分钟`);
+    const summary = summaryParts.join(" · ");
     const localizerNames = (item.localizationSources || []).map((source) =>
       source === "douban" ? "豆瓣" : source === "mikan" ? "Mikan" : source === "tmdb" ? "TMDB" : source
     );
@@ -1633,6 +1678,7 @@
               data-year="${esc(item.year || "")}"
               data-poster="${esc(safePlaylistPoster(item.poster))}"
               data-query="${esc(item.searchQuery || item.title)}"
+              data-anticipated="${item.anticipated ? "1" : "0"}"
             >＋ 加入片单</button>
           </div>
           ${
@@ -1654,7 +1700,7 @@
           }
         </div>
       </div>
-      ${facts ? `<dl class="featured-detail-facts">${facts}</dl>` : ""}
+      ${summary ? `<p class="featured-detail-summary">${esc(summary)}</p>` : ""}
       <section class="featured-detail-synopsis">
         <h3>剧情简介</h3>
         <p>${esc(overview)}</p>
@@ -1719,6 +1765,16 @@
             ? `<ul class="row-list playlist-pick-list">${rows}</ul>`
             : `<div class="empty-row">还没有自建片单，先在下面新建一个。</div>`
         }
+        <div class="playlist-monitor-options">
+          <label class="playlist-monitor-option">
+            <input id="playlist-monitor-check" type="checkbox" ${item.anticipated ? "checked" : ""} />
+            <span>加入后自动盯片<small>后台每 6 小时检查一次，发现片源会在片单中标记</small></span>
+          </label>
+          <label class="playlist-monitor-option">
+            <input id="playlist-auto-download" type="checkbox" />
+            <span>找到后自动下载<small>需要当前使用迅雷模式并已连接下载器；默认关闭</small></span>
+          </label>
+        </div>
         <form id="playlist-create-form" class="playlist-create-form">
           <label class="playlist-create-label" for="playlist-new-name">新建片单并加入</label>
           <div class="input-row">
@@ -1734,10 +1790,40 @@
     const manageCards = lists
       .map((list) => {
         const entries = (list.items || [])
-          .map(
-            (entry) => `
+          .map((entry) => {
+            const statusText =
+              entry.status === "queued"
+                ? "已提交下载"
+                : entry.status === "ready"
+                  ? `已发现${formatRes(entry.best_resolution) ? ` ${formatRes(entry.best_resolution)}` : ""}`
+                  : entry.monitor
+                    ? "盯片中"
+                    : "";
+            const statusClass = entry.status === "ready" ? "ok" : entry.status === "queued" ? "blue" : "";
+            return `
               <span class="playlist-manage-item">
-                ${esc(entry.title)}${entry.year ? `<span class="num">${esc(entry.year)}</span>` : ""}
+                <span class="playlist-item-title">${esc(entry.title)}${entry.year ? `<span class="num">${esc(entry.year)}</span>` : ""}</span>
+                ${statusText ? `<span class="badge ${statusClass}">${esc(statusText)}</span>` : ""}
+                <button
+                  type="button"
+                  class="playlist-monitor-toggle ${entry.monitor ? "is-active" : ""}"
+                  data-action="playlist-monitor"
+                  data-list-id="${esc(list.id)}"
+                  data-item-id="${esc(entry.id)}"
+                  data-next="${entry.monitor ? "0" : "1"}"
+                >${entry.monitor ? "停止盯片" : "开始盯片"}</button>
+                ${
+                  entry.monitor
+                    ? `<button
+                        type="button"
+                        class="playlist-monitor-toggle ${entry.auto_download ? "is-active" : ""}"
+                        data-action="playlist-auto"
+                        data-list-id="${esc(list.id)}"
+                        data-item-id="${esc(entry.id)}"
+                        data-next="${entry.auto_download ? "0" : "1"}"
+                      >${entry.auto_download ? "关闭自动下载" : "自动下载"}</button>`
+                    : ""
+                }
                 <button
                   type="button"
                   class="playlist-item-remove"
@@ -1747,8 +1833,8 @@
                   aria-label="从片单移除 ${esc(entry.title)}"
                   title="移除"
                 >×</button>
-              </span>`
-          )
+              </span>`;
+          })
           .join("");
         return `
           <section class="playlist-manage-card">
@@ -1847,6 +1933,8 @@
   async function addPlaylistPickerItem(listId, btn) {
     const item = state.playlistPickerItem;
     if (!item || !listId) return;
+    const autoDownload = Boolean($("#playlist-auto-download")?.checked);
+    const monitor = Boolean($("#playlist-monitor-check")?.checked || autoDownload);
     const oldText = btn?.textContent || "加入";
     if (btn) {
       btn.disabled = true;
@@ -1860,6 +1948,8 @@
           year: item.year || null,
           poster: item.poster || "",
           query: item.query || item.title,
+          monitor,
+          auto_download: autoDownload,
         },
       });
       await loadState({ silent: true });
@@ -1888,6 +1978,8 @@
     }
     const mode = state.playlistDialogMode;
     const item = state.playlistPickerItem;
+    const autoDownload = mode === "picker" && Boolean($("#playlist-auto-download")?.checked);
+    const monitor = mode === "picker" && Boolean($("#playlist-monitor-check")?.checked || autoDownload);
     const oldText = btn.textContent;
     btn.disabled = true;
     btn.textContent = mode === "picker" ? "创建并加入中…" : "创建中…";
@@ -1901,6 +1993,8 @@
             year: item.year || null,
             poster: item.poster || "",
             query: item.query || item.title,
+            monitor,
+            auto_download: autoDownload,
           },
         });
       }
@@ -1983,6 +2077,23 @@
     }
   }
 
+  async function setCustomPlaylistMonitor(listId, itemId, body, btn) {
+    btn.disabled = true;
+    try {
+      await api(
+        `/api/playlists/${encodeURIComponent(listId)}/items/${encodeURIComponent(itemId)}/monitor`,
+        { method: "POST", body }
+      );
+      await loadState({ silent: true });
+      renderPlaylistDialog();
+      rerenderAfterPlaylistChange();
+      showToast(body.monitor === false ? "已停止盯片" : "自动盯片设置已更新");
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "更新盯片设置失败"));
+      if (btn.isConnected) btn.disabled = false;
+    }
+  }
+
   function featuredPosterForTitle(title) {
     const target = cleanMovieTitle(title).toLowerCase();
     if (!target) return "";
@@ -2010,7 +2121,22 @@
       const localMatch = matchLocalPoster(entry.title);
       const matchedTask = byCleanTitle.get(ck) || byCleanTitle.get(searchQuery.toLowerCase());
       const inXunlei = state.data?.mode === "xunlei" && matchedTask?.status === "completed";
-      const statusMeta = inXunlei ? "已入库迅雷" : "自建片单";
+      let statusMeta = "自建片单";
+      let statusTone = "";
+      if (inXunlei) {
+        statusMeta = "已入库迅雷";
+        statusTone = "ok";
+      } else if (entry.status === "queued") {
+        statusMeta = "已提交下载";
+        statusTone = "blue";
+      } else if (entry.status === "ready") {
+        const resolution = formatRes(entry.best_resolution);
+        statusMeta = resolution ? `已找到 ${resolution} 片源` : "已找到片源";
+        statusTone = "ok";
+      } else if (entry.monitor) {
+        statusMeta = "自动盯片中";
+        statusTone = "blue";
+      }
       return {
         key: `custom-${list.id}-${entry.id}`,
         customListId: list.id,
@@ -2020,7 +2146,7 @@
         searchQuery,
         year: entry.year || null,
         metaText: entry.year ? `${entry.year} · ${statusMeta}` : statusMeta,
-        statusTone: inXunlei ? "ok" : "",
+        statusTone,
         poster:
           entry.poster ||
           featuredPosterForTitle(entry.title) ||
@@ -2967,17 +3093,21 @@
       )
       .join("");
     return `${fixedHtml}
-      <label class="featured-genre-picker">
-        <span class="sr-only">更多类型</span>
-        <select
-          id="featured-genre-select"
-          class="featured-genre-select ${activeGenre ? "active" : ""}"
-          aria-label="更多类型"
-        >
-          <option value="" disabled ${activeGenre ? "" : "selected"}>更多类型${genres.length ? `（${genres.length}）` : ""}</option>
-          ${options}
-        </select>
-      </label>`;
+      <div class="featured-genre-nav" role="group" aria-label="更多类型切换">
+        <button type="button" class="featured-genre-step" data-action="featured-genre-step" data-dir="-1" aria-label="上一个类型" title="上一个类型" ${genres.length <= 1 ? "disabled" : ""}>‹</button>
+        <label class="featured-genre-picker">
+          <span class="sr-only">更多类型</span>
+          <select
+            id="featured-genre-select"
+            class="featured-genre-select ${activeGenre ? "active" : ""}"
+            aria-label="更多类型"
+          >
+            <option value="" disabled ${activeGenre ? "" : "selected"}>更多类型（${genres.length}）</option>
+            ${options}
+          </select>
+        </label>
+        <button type="button" class="featured-genre-step" data-action="featured-genre-step" data-dir="1" aria-label="下一个类型" title="下一个类型" ${genres.length <= 1 ? "disabled" : ""}>›</button>
+      </div>`;
   }
 
   function switchFeaturedCategory(nextCategory) {
@@ -2991,6 +3121,23 @@
     state.featuredCategory = nextCategory;
     saveFeaturedCategory(nextCategory);
     renderHomeView({ animate: true, choreo: "switch" });
+  }
+
+  function stepFeaturedGenre(direction) {
+    const group = activeFeaturedGroup();
+    const genres = featuredCategories()
+      .filter((category) => !group || (category.group || "") === group.id)
+      .slice(3);
+    if (!genres.length) return;
+    const currentIndex = genres.findIndex((category) => category.id === state.featuredCategory);
+    const step = direction < 0 ? -1 : 1;
+    const nextIndex =
+      currentIndex < 0
+        ? step > 0
+          ? 0
+          : genres.length - 1
+        : (currentIndex + step + genres.length) % genres.length;
+    switchFeaturedCategory(genres[nextIndex].id);
   }
 
   function renderFeaturedMainTabsHtml() {
@@ -3748,8 +3895,16 @@
     const sorted = sortSearchItems(deduped, state.query);
     const filtered = sorted.filter((it) => {
       const r = effectiveResolution(it);
-      if (state.filterRes === "2160") return r >= 2160;
-      if (state.filterRes === "1080") return r >= 1080 && r < 2160;
+      const name = `${it.name || ""} ${it.title || ""}`;
+      if (state.filterRes === "2160" && r < 2160) return false;
+      if (state.filterRes === "1080" && !(r >= 1080 && r < 2160)) return false;
+      if (state.filterFeature === "hdr" && !/\bHDR\b|HDR10|HLG/i.test(name)) return false;
+      if (state.filterFeature === "dolby" && !/杜比视界|dolby\s*vision|\bdovi\b|\bdv\b/i.test(name)) return false;
+      if (state.filterFeature === "subtitle" && !/中文字幕|中字|简繁|双语|国英|国粤|中英|chs|cht/i.test(name)) return false;
+      const size = Number(it.size) || parseSizeBytes(it.name) || 0;
+      if (state.filterSize === "small" && !(size > 0 && size <= 4 * 1024 ** 3)) return false;
+      if (state.filterSize === "medium" && !(size > 4 * 1024 ** 3 && size <= 15 * 1024 ** 3)) return false;
+      if (state.filterSize === "large" && !(size > 15 * 1024 ** 3)) return false;
       return true;
     });
     return { deduped: sorted, filtered };
@@ -3801,6 +3956,8 @@
         }
         if (sz) badges.push(`<span class="num">${esc(sz)}</span>`);
         if (it.year) badges.push(`<span class="num">${esc(it.year)}</span>`);
+        if (it.indexer) badges.push(`<span class="badge">${esc(it.indexer)}</span>`);
+        if (it.seeders !== undefined && it.seeders !== null) badges.push(`<span class="num">做种 ${esc(it.seeders)}</span>`);
 
         const knownMag =
           getCachedMagnetSync(it.id) || (it.magnet && String(it.magnet).startsWith("magnet:?") ? it.magnet : "");
@@ -3858,16 +4015,19 @@
       : "";
 
     let emptyHtml = "";
+    const hasActiveFilters =
+      state.filterRes !== "all" || state.filterFeature !== "all" || state.filterSize !== "all";
     if (!rows) {
       if (errors.length > 0 && deduped.length === 0) {
         emptyHtml = `<div class="empty-row"><span>暂时无法获取片源，请稍后重试。</span><button type="button" class="ghost btn-sm" data-action="retry-search">重新搜索</button></div>`;
-      } else if (deduped.length > 0 && state.filterRes !== "all") {
-        emptyHtml = `<div class="empty-row"><span>当前画质筛选下没有匹配片源，可切回“全部”查看其他清晰度版本。</span><button type="button" class="ghost btn-sm" data-action="filter-res" data-res="all">切回全部 (${deduped.length})</button></div>`;
+      } else if (deduped.length > 0 && hasActiveFilters) {
+        emptyHtml = `<div class="empty-row"><span>当前筛选条件下没有匹配片源，可清除筛选查看全部版本。</span><button type="button" class="ghost btn-sm" data-action="search-clear-filters">清除筛选 (${deduped.length})</button></div>`;
       } else {
-        emptyHtml = `<div class="empty-row">未找到相关高清片源，试试更简短的中文片名或英文原名。</div>`;
+        emptyHtml = `<div class="empty-row"><span>未找到相关高清片源，试试更简短的中文片名或英文原名。</span><button type="button" class="ghost btn-sm" data-action="retry-search">忽略缓存并重搜</button></div>`;
       }
     }
 
+    const bestItem = filtered[0] || null;
     return `
       <div class="drawer-head">
         <div class="drawer-head-left">
@@ -3881,11 +4041,43 @@
             <button type="button" class="${state.filterRes === "2160" ? "active" : ""}" data-action="filter-res" data-res="2160">4K</button>
             <button type="button" class="${state.filterRes === "1080" ? "active" : ""}" data-action="filter-res" data-res="1080">1080P</button>
           </div>
+          <button type="button" class="ghost btn-sm" data-action="search-best" ${bestItem ? "" : "disabled"} title="按当前筛选与排序自动选择最佳片源">★ 一键最佳</button>
         </div>
         <button type="button" class="icon-close" data-action="close-drawer" aria-label="关闭">×</button>
       </div>
       <div class="drawer-body">
         ${errBanner}
+        <div class="search-filter-panel">
+          <div class="search-filter-row">
+            <span class="search-filter-label">特性</span>
+            ${[
+              ["all", "全部"],
+              ["hdr", "HDR"],
+              ["dolby", "杜比视界"],
+              ["subtitle", "中文字幕"],
+            ]
+              .map(
+                ([value, label]) =>
+                  `<button type="button" class="filter-chip ${state.filterFeature === value ? "active" : ""}" data-action="filter-feature" data-feature="${value}">${label}</button>`
+              )
+              .join("")}
+          </div>
+          <div class="search-filter-row">
+            <span class="search-filter-label">体积</span>
+            ${[
+              ["all", "全部"],
+              ["small", "≤ 4GB"],
+              ["medium", "4–15GB"],
+              ["large", "> 15GB"],
+            ]
+              .map(
+                ([value, label]) =>
+                  `<button type="button" class="filter-chip ${state.filterSize === value ? "active" : ""}" data-action="filter-size" data-size="${value}">${label}</button>`
+              )
+              .join("")}
+          </div>
+          ${bestItem ? `<div class="search-best-line">当前筛选下最佳：<strong>${esc(formatSearchDisplayTitle(bestItem))}</strong></div>` : ""}
+        </div>
         ${rows ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>` : emptyHtml}
       </div>
     `;
@@ -5190,14 +5382,33 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     }
   }
 
+  function mergeFeaturedPayload(payload) {
+    const incoming = Array.isArray(payload?.categories) ? payload.categories : [];
+    if (!state.featured) {
+      state.featured = { ...payload, categories: [...incoming] };
+      return;
+    }
+    const incomingGroups = new Set(incoming.map((category) => category.group).filter(Boolean));
+    const kept = (state.featured.categories || []).filter((category) => !incomingGroups.has(category.group));
+    const byId = new Map();
+    for (const category of [...kept, ...incoming]) {
+      if (category?.id) byId.set(category.id, category);
+    }
+    state.featured = {
+      ...state.featured,
+      ...payload,
+      categories: [...byId.values()],
+    };
+  }
+
   async function loadFeatured({ force = false } = {}) {
     if (state.featuredLoading) return state.featuredLoading;
-    state.featuredLoading = api(force ? "/api/cue/featured?force=1" : "/api/cue/featured")
+    const params = new URLSearchParams({ group: featuredRequestGroup() });
+    if (force) params.set("force", "1");
+    state.featuredLoading = api(`/api/cue/featured?${params.toString()}`)
       .then((payload) => {
         if (payload && Array.isArray(payload.categories)) {
-          if (payload.categories.length || !state.featured) {
-            state.featured = payload;
-          }
+          mergeFeaturedPayload(payload);
           syncFeaturedCategory();
         }
         return state.featured;
@@ -5274,7 +5485,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     return [];
   }
 
-  async function runSearch(query, alternates = []) {
+  async function runSearch(query, alternates = [], force = false) {
     const q = (query || "").trim();
     if (!q) return;
     if (searchInput && document.activeElement === searchInput) {
@@ -5289,6 +5500,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     state.query = q;
     state.searching = true;
     state.filterRes = "all";
+    state.filterFeature = "all";
+    state.filterSize = "all";
     openSearchDrawer(false);
 
     try {
@@ -5302,6 +5515,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       }
       const searchParams = new URLSearchParams({ q });
       if (altList.length) searchParams.set("alt", altList.join("|"));
+      if (force) searchParams.set("force", "1");
       const res = await api(`/api/search?${searchParams.toString()}`, { signal: controller.signal });
       if (seq !== state.searchSeq) return;
       state.searchAbort = null;
@@ -5330,6 +5544,46 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       };
       if (state.drawerMode === "search") {
         drawerContent.innerHTML = renderSearchDrawerHtml(false);
+      }
+    }
+  }
+
+  async function oneClickBestSearch(btn) {
+    const { filtered } = getProcessedSearchItems();
+    const best = filtered[0];
+    if (!best) {
+      showToast("当前筛选条件下没有可用片源");
+      return;
+    }
+    const mode = state.data?.mode || "magnet";
+    const drive = state.data?.drive;
+    if (mode === "xunlei" && drive?.kind === "xunlei") {
+      await openDownloadConfirm({
+        kind: "resource",
+        rid: best.id,
+        downloaderId: drive.id,
+        btn,
+        replaceWithBadge: true,
+        label: "迅雷",
+        requestedTarget: state.searchTarget || "",
+      });
+      return;
+    }
+    const oldText = btn?.textContent || "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "获取中…";
+    }
+    try {
+      const resolved = await api(`/api/resources/${encodeURIComponent(best.id)}/resolve`, { method: "POST" });
+      if (!resolved?.magnet) throw new Error("片源缺少磁力链");
+      copySyncNow(resolved.magnet, "已复制最佳片源磁力", btn);
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "最佳片源解析失败"));
+    } finally {
+      if (btn?.isConnected) {
+        btn.disabled = false;
+        btn.textContent = oldText;
       }
     }
   }
@@ -5920,11 +6174,26 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
             year: Number.isInteger(year) && year > 0 ? year : null,
             poster: safePlaylistPoster(btn.dataset.poster),
             query: String(btn.dataset.query || title).trim() || title,
+            anticipated: btn.dataset.anticipated === "1",
           },
         });
       } else if (action === "playlist-add") {
         const list = customPlaylists()[Number(btn.dataset.listIndex)];
         if (list) await addPlaylistPickerItem(list.id, btn);
+      } else if (action === "playlist-monitor") {
+        await setCustomPlaylistMonitor(
+          btn.dataset.listId || "",
+          btn.dataset.itemId || "",
+          { monitor: btn.dataset.next === "1" },
+          btn
+        );
+      } else if (action === "playlist-auto") {
+        await setCustomPlaylistMonitor(
+          btn.dataset.listId || "",
+          btn.dataset.itemId || "",
+          { auto_download: btn.dataset.next === "1" },
+          btn
+        );
       } else if (action === "playlist-rename") {
         await renameCustomPlaylist(btn.dataset.listId || "", btn);
       } else if (action === "playlist-delete") {
@@ -5945,11 +6214,21 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           state.featuredGroup = nextGroup;
           saveFeaturedGroup(nextGroup);
           state.featuredCategory = "";
+          if (nextGroup !== "mikan") {
+            try {
+              await ensureFeaturedGroupLoaded(nextGroup);
+            } catch {
+              showToast("该榜单分组暂时无法加载，请稍后重试");
+            }
+          }
+          if (state.featuredGroup !== nextGroup) return;
           syncFeaturedCategory();
           renderHomeView({ animate: true, choreo: "switch" });
         }
       } else if (action === "featured-category") {
         switchFeaturedCategory(btn.dataset.cat || "");
+      } else if (action === "featured-genre-step") {
+        stepFeaturedGenre(Number(btn.dataset.dir) || 1);
       } else if (action === "focus-featured") {
         focusFeaturedIndex(Number(btn.dataset.index));
       } else if (action === "refresh-featured") {
@@ -6015,7 +6294,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       } else if (action === "back-to-sheet") {
         restoreSheetFromSearch();
       } else if (action === "retry-search") {
-        if (state.query) await runSearch(state.query);
+        if (state.query) await runSearch(state.query, [], true);
       } else if (action === "open-sheet") {
         openSheetDrawer(btn.dataset.tab || "watchlist");
       } else if (action === "sheet-tab") {
@@ -6257,6 +6536,28 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           drawerContent.innerHTML = renderSearchDrawerHtml(true);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
+      } else if (action === "filter-feature") {
+        state.filterFeature = btn.dataset.feature || "all";
+        if (state.drawerMode === "search") {
+          drawerContent.innerHTML = renderSearchDrawerHtml(false);
+          prewarmVisibleSearchMagnets(state.searchSeq);
+        }
+      } else if (action === "filter-size") {
+        state.filterSize = btn.dataset.size || "all";
+        if (state.drawerMode === "search") {
+          drawerContent.innerHTML = renderSearchDrawerHtml(false);
+          prewarmVisibleSearchMagnets(state.searchSeq);
+        }
+      } else if (action === "search-clear-filters") {
+        state.filterRes = "all";
+        state.filterFeature = "all";
+        state.filterSize = "all";
+        if (state.drawerMode === "search") {
+          drawerContent.innerHTML = renderSearchDrawerHtml(false);
+          prewarmVisibleSearchMagnets(state.searchSeq);
+        }
+      } else if (action === "search-best") {
+        await oneClickBestSearch(btn);
       } else if (action === "save-drive") {
         const dl = btn.dataset.downloader || state.data?.drive?.id;
         const conn = (state.data?.connections || []).find((item) => item.id === dl);
@@ -7119,6 +7420,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     window.setTimeout(() => {
       if (state.view === "home" && state.data && !state.data.demo_mode) {
         prewarmMikanBrowse();
+        ["movie", "tv", "anime"].forEach((groupId) => {
+          ensureFeaturedGroupLoaded(groupId).catch(() => {});
+        });
       }
     }, 1000);
   }

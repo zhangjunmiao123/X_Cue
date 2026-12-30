@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 0.7.0 新增多个自建片单、Prowlarr 自托管聚合源和豆瓣中文补齐；前三固定榜单升级 Top 100，替换“最新上线”，并优化 Mikan 预热和字幕组最近更新；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
+changelog                  = 0.8.0 新增片单自动盯片、搜索高级筛选与一键最佳、Prowlarr 结果补全、精选懒加载与压缩、详情资料增强和类型快捷切换；剧集“全年代热门”改为“今年热门”；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。

@@ -554,7 +554,7 @@ class GatewaySource:
             except json.JSONDecodeError:
                 raise ValueError("云端网关响应格式异常，请稍后重试") from None
 
-    def api(self, path, body):
+    def api(self, path, body, base_override=""):
         global _PREFERRED_GATEWAY_BASE
         tok = (self.config.get("token") or "").strip()
         req_headers = {"Authorization": "Bearer " + tok} if tok else {}
@@ -562,7 +562,7 @@ class GatewaySource:
         if viewer_ip:
             req_headers["X-Cue-Viewer-IP"] = viewer_ip
 
-        bases = self._candidate_bases()
+        bases = [base_override.rstrip("/")] if base_override else self._candidate_bases()
         if self._custom_http:
             url = bases[0] + path
             for attempt in range(2):
@@ -626,6 +626,23 @@ class GatewaySource:
     def search(self, query):
         data = self.api("/v1/search", {"query": query})
         items = data.get("items") if isinstance(data, dict) else None
+        configured = str(self.config.get("url") or "").rstrip("/")
+        if (
+            isinstance(items, list)
+            and not items
+            and not self._custom_http
+            and configured in BUILTIN_GATEWAY_MIRRORS
+        ):
+            for mirror in BUILTIN_GATEWAY_MIRRORS:
+                if mirror == configured:
+                    continue
+                try:
+                    data = self.api("/v1/search", {"query": query}, base_override=mirror)
+                except ValueError:
+                    continue
+                items = data.get("items") if isinstance(data, dict) else None
+                if isinstance(items, list) and items:
+                    break
         if not isinstance(items, list) or len(items) > 5000:
             raise ValueError("网关资源列表格式错误")
         result = []
@@ -704,7 +721,9 @@ class ProwlarrSource:
         rows = payload if isinstance(payload, list) else payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(rows, list):
             raise ValueError("Prowlarr 返回格式异常")
+        base_parts = urlsplit(self.base)
         result = []
+        download_fallbacks = 0
         for row in rows[:1000]:
             if not isinstance(row, dict):
                 continue
@@ -727,6 +746,29 @@ class ProwlarrSource:
                     except ValueError:
                         magnet = ""
             if not magnet:
+                download_url = str(row.get("downloadUrl") or "").strip()
+                parsed = urlsplit(download_url) if download_url else None
+                # Only follow Prowlarr's own download proxy. Following arbitrary
+                # indexer URLs would risk leaking the API key or becoming an SSRF hop.
+                if (
+                    parsed
+                    and download_fallbacks < 25
+                    and parsed.scheme in ("http", "https")
+                    and parsed.scheme == base_parts.scheme
+                    and parsed.netloc.casefold() == base_parts.netloc.casefold()
+                ):
+                    download_fallbacks += 1
+                    try:
+                        download_response = self.http.get(
+                            download_url,
+                            headers={"Accept": "application/x-bittorrent, */*", "X-Api-Key": self.token},
+                            timeout=30.0,
+                        )
+                        if download_response.status_code == 200 and 0 < len(download_response.content) <= 8 * 1024 * 1024:
+                            magnet, _ = normalize_magnet(torrent_magnet(download_response.content))
+                    except Exception:
+                        magnet = ""
+            if not magnet:
                 continue
             metadata = parse_release(title_raw)
             result.append(
@@ -739,6 +781,10 @@ class ProwlarrSource:
                     "format": "torrent",
                     "ref": str(row.get("guid") or row.get("infoHash") or raw_magnet)[:512],
                     "magnet": magnet,
+                    "indexer": str(row.get("indexer") or "")[:100],
+                    "seeders": _safe_opt_int(row.get("seeders")),
+                    "leechers": _safe_opt_int(row.get("leechers")),
+                    "published_at": str(row.get("publishDate") or row.get("pubDate") or "")[:64],
                 }
             )
         return result
