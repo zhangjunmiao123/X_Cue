@@ -35,7 +35,7 @@ _ANIME_TITLE_HINTS = ("动画", "动漫", "番剧", "anime", "animation")
 _COLLECTION_TITLE_HINTS = ("合集", "合辑", "系列", "全集", "collection", "trilogy")
 _HTTP_HEADERS = {
     "Accept": "application/json, text/plain, */*",
-    "User-Agent": "X_Cue/0.4.1 (official Xunlei NAS client local API)",
+    "User-Agent": "X_Cue/0.5.0 (official Xunlei NAS client local API)",
 }
 
 
@@ -79,6 +79,7 @@ class XunleiDirect:
             "yes",
             "on",
         )
+        self.target_category = ""
         self.last_submit_note = ""
 
     def close(self):
@@ -348,6 +349,14 @@ class XunleiDirect:
     ) -> tuple[str, str] | None:
         """Pick a configured/default folder, optionally routing by title category."""
         self.last_submit_note = ""
+        explicit = str(self.target_category or "").strip().lower()
+        if explicit in ("movie", "tv", "anime"):
+            history = history if history is not None else self._download_history_ids()
+            category_folder = self._category_download_folder(info, explicit, history)
+            if not category_folder:
+                labels = {"movie": "电影", "tv": "剧集", "anime": "动画"}
+                raise ValueError(f"请求的迅雷分类目录不可用：{labels.get(explicit, explicit)}")
+            return category_folder
         requested = str(self.config.get("download_path") or "").strip()
         if not self.auto_category and not requested:
             return None

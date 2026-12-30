@@ -57,6 +57,7 @@ from .featured import (
     valid_anilist_image_rel,
     valid_simkl_image_token,
 )
+from .mikan import fetch_mikan_image, valid_mikan_image_rel
 from .engine import DEFAULT_PUBLIC_GATEWAY, DRIVE_KINDS, Engine
 from .xunlei import XunleiDirect
 
@@ -413,6 +414,8 @@ class MikanSubscriptionBody(Model):
     input: str = Field(min_length=1, max_length=1000)
     name: str = Field(default="", max_length=100)
     auto_download: bool = True
+    download_existing: bool = False
+    target: Literal["movie", "tv", "anime"] = "anime"
 
 
 class MikanSubscriptionUpdate(Model):
@@ -447,6 +450,7 @@ class Import(Model):
 class Task(Model):
     resource_id: str
     downloader_id: str = ""
+    target: Literal["", "movie", "tv", "anime"] = ""
 
 
 class RetryOptions(Model):
@@ -1029,7 +1033,7 @@ def create_app(
     def task_create(body: Task):
         _guard_demo()
         try:
-            task = engine.enqueue_resource(body.resource_id, body.downloader_id)
+            task = engine.enqueue_resource(body.resource_id, body.downloader_id, target=body.target)
             engine.wake()
             return task
         except Exception as exc:
@@ -1393,6 +1397,13 @@ def create_app(
             lambda: fetch_simkl_image(kind, token),
         )
 
+    @app.get("/api/mikan/image/{rel:path}")
+    def mikan_poster_image(rel: str):
+        if not valid_mikan_image_rel(rel):
+            return JSONResponse({"detail": "图片不存在"}, status_code=404)
+        cache_path = featured_image_dir / "mikan" / rel
+        return _featured_image_response(cache_path, f"mikan:{rel}", lambda: fetch_mikan_image(rel))
+
     def _active_drive(conns_list=None):
         all_conns = conns_list if conns_list is not None else store.connections()
         conns = [c for c in all_conns if c["kind"] in DRIVE_KINDS and c["enabled"]]
@@ -1578,10 +1589,16 @@ def create_app(
             body.input,
             name=body.name,
             auto_download=body.auto_download,
+            download_existing=body.download_existing,
+            target=body.target,
         )
         return {
             "ok": True,
-            "message": "已加入追番，后续新剧集才会自动下载",
+            "message": (
+                "已加入追番，正在下载已有剧集"
+                if body.download_existing and body.auto_download
+                else "已加入追番，后续新剧集才会自动下载"
+            ),
             "subscription": subscription,
             "mikan": engine.mikan.public_state(),
         }
@@ -1608,6 +1625,10 @@ def create_app(
         _guard_demo()
         state = engine.mikan.poll(force=True)
         return {"ok": True, "mikan": state}
+
+    @app.get("/api/mikan/browse")
+    def mikan_browse(year: int | None = None, season: str = ""):
+        return engine.mikan.browse_season(year=year, season=season)
 
     @app.post("/api/mikan/settings")
     def mikan_settings(body: MikanSettingsBody):

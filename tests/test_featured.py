@@ -14,9 +14,13 @@ from cinebridge import app as app_mod
 from cinebridge.app import create_app
 from cinebridge.core import Store
 from cinebridge.featured import (
+    ANILIST_GENRES,
     AniListFeatured,
     FeaturedHub,
+    SIMKL_MOVIE_GENRES,
+    SIMKL_TV_GENRES,
     SimklFeatured,
+    _genre_category_id,
     _simkl_image_url,
     anilist_image_rel,
     valid_anilist_image_rel,
@@ -72,7 +76,7 @@ def _media(
     }
 
 
-def test_anilist_categories_cache_and_schedule(tmp_path):
+def test_anilist_categories_genres_and_cache(tmp_path):
     clock = Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH))
     queries = []
 
@@ -128,7 +132,7 @@ def test_anilist_categories_cache_and_schedule(tmp_path):
             ]
         elif "format: MOVIE" in query:
             rows = [_media(30, "Anime Film", synonyms=["动画电影"], fmt="MOVIE")]
-        elif "genre_in" in query:
+        elif "genre:" in query:
             rows = [_media(40, "Genre Pick", synonyms=["类型作品"])]
         else:
             rows = [_media(50, "Trending Pick", synonyms=["趋势作品"])]
@@ -145,29 +149,24 @@ def test_anilist_categories_cache_and_schedule(tmp_path):
     assert payload["stale"] is False
     assert payload["error"] == ""
     assert [category["id"] for category in payload["categories"]] == [
-        "anime_season",
         "anime_trending",
-        "anime_airing",
+        "anime_season",
         "anime_top",
-        "anime_movies",
-        "anime_action",
-        "anime_romance",
+        *[_genre_category_id("anime", name) for name in ANILIST_GENRES],
     ]
 
-    season = payload["categories"][0]["items"][0]
+    season = payload["categories"][1]["items"][0]
     assert season["title"] == "鬼灭之刃"
     assert season["original_title"] == "Kimetsu no Yaiba"
+    assert season["search_query"] == "Demon Slayer"
     assert season["poster"] == "/api/featured/image/anilist/cover/large/bx20-abc.jpg"
     assert season["overview"] == "A test overview."
 
-    top_items = payload["categories"][3]["items"]
+    top_items = payload["categories"][2]["items"]
     assert [item["title"] for item in top_items] == ["高分作品"]
-
-    schedule = payload["categories"][2]["items"]
-    assert [item["id"] for item in schedule] == [1, 2]
-    assert schedule[0]["episode"] == 3
-    assert schedule[1]["title"] == "排期乙"
+    assert [item["title"] for item in payload["categories"][3]["items"]] == ["类型作品"]
     assert any("season: FALL, seasonYear: 2026" in query for query in queries)
+    assert not any("airingSchedules" in query for query in queries)
 
     calls = len(queries)
     source.get_payload()
@@ -229,8 +228,9 @@ def test_anilist_keeps_stale_cache_and_backs_off_on_failure(tmp_path):
     assert calls["value"] == after_failure
 
 
-def test_simkl_movie_tv_trending_and_rated_order(tmp_path):
+def test_simkl_movie_tv_new_top_and_genre_categories(tmp_path):
     clock = Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH))
+    requested_paths = []
 
     def media_row(media_id, title, rating, votes, kind):
         return {
@@ -254,11 +254,35 @@ def test_simkl_movie_tv_trending_and_rated_order(tmp_path):
         media_row(5, "Show Two", 7.4, 3000, "tv"),
     ]
 
+    def site_card(kind, index):
+        namespace = "movies" if kind == "movie" else "tv"
+        return f"""
+          <table border="0" cellspacing="0" cellpadding="0" class="rightPostersContainer" id="c{index}">
+            <tr><td><div class="SimklTVPosterImgLarge">
+              <div class="SimklTVPosterImage">
+                <a href="/{namespace}/{index}/site-{index}">
+                  <img src="//simkl.in/posters/11/abc{index}_m.jpg" alt="Site {index}" />
+                </a>
+              </div>
+              <div class="SimklTVPosterAltText">Site {index}</div>
+            </div></td></tr>
+            <tr><td><div class="SimklTVPosterRatings">
+              <span>Vote</span> <span class="">{8 + (index % 10) / 10:.1f}</span>
+            </div></td></tr>
+          </table>"""
+
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.startswith("/movies/trending"):
+        if request.url.host == "api.simkl.com" and request.url.path.startswith("/movies/trending"):
             return httpx.Response(200, json=movies)
-        if request.url.path.startswith("/tv/trending"):
+        if request.url.host == "api.simkl.com" and request.url.path.startswith("/tv/trending"):
             return httpx.Response(200, json=series)
+        if request.url.host == "simkl.com":
+            requested_paths.append(request.url.path)
+            kind = "tv" if request.url.path.startswith("/tv/") else "movie"
+            return httpx.Response(
+                200,
+                text="<html><body>" + "".join(site_card(kind, index) for index in range(1, 21)) + "</body></html>",
+            )
         return httpx.Response(404, json={})
 
     source = SimklFeatured(
@@ -269,18 +293,30 @@ def test_simkl_movie_tv_trending_and_rated_order(tmp_path):
     payload = source.get_payload()
     assert [category["id"] for category in payload["categories"]] == [
         "movie_trending",
-        "movie_rated",
+        "movie_new",
+        "movie_top",
+        *[_genre_category_id("movie", slug) for slug, _ in SIMKL_MOVIE_GENRES],
         "tv_trending",
-        "tv_rated",
+        "tv_new",
+        "tv_top",
+        *[_genre_category_id("tv", slug) for slug, _ in SIMKL_TV_GENRES],
     ]
-    movie_rated = payload["categories"][1]["items"]
-    assert [item["title"] for item in movie_rated] == ["Film One", "Film Three"]
+    assert "/movies/all/top-rated/all-years/" in requested_paths
+    assert "/tv/premieres/new/" in requested_paths
+    assert "/movies/action/" in requested_paths
     first = payload["categories"][0]["items"][0]
+    assert first["title"] == "Film One"
+    assert first["search_query"] == "Film One"
     assert first["poster"] == "/api/featured/image/simkl/poster/11/filmone"
     assert first["banner"] == "/api/featured/image/simkl/fanart/22/filmone"
     assert first["overview"] == "Film One overview"
     assert first["year"] == 2026
     assert first["rating"] == 8.5
+    site_item = payload["categories"][2]["items"][0]
+    assert site_item["title"] == "Site 1"
+    assert site_item["search_query"] == "Site 1"
+    assert site_item["overview"] == ""
+    assert site_item["poster"].startswith("/api/featured/image/simkl/poster/11/abc1")
 
 
 class StaticSource:
@@ -308,8 +344,8 @@ class StaticSource:
 
 
 def test_featured_hub_merges_sources_in_display_order(tmp_path):
-    anilist = StaticSource("anilist", [{"id": "anime_romance"}, {"id": "anime_season"}])
-    simkl = StaticSource("simkl", [{"id": "tv_rated"}, {"id": "movie_trending"}])
+    anilist = StaticSource("anilist", [{"id": "anime_season"}, {"id": "anime_trending"}])
+    simkl = StaticSource("simkl", [{"id": "tv_trending"}, {"id": "movie_trending"}])
     hub = FeaturedHub(
         Store(tmp_path),
         clock=Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH)),
@@ -319,10 +355,16 @@ def test_featured_hub_merges_sources_in_display_order(tmp_path):
     )
     payload = hub.get_payload()
     assert [category["id"] for category in payload["categories"]] == [
-        "anime_season",
         "movie_trending",
-        "tv_rated",
-        "anime_romance",
+        "tv_trending",
+        "anime_trending",
+        "anime_season",
+    ]
+    assert [group["name"] for group in payload["groups"]] == [
+        "电影推荐",
+        "剧集推荐",
+        "动画推荐",
+        "Mikan追番",
     ]
     assert payload["sources"]["anilist"]["name"] == "AniList"
     assert payload["sources"]["simkl"]["name"] == "Simkl"
@@ -402,6 +444,17 @@ def test_frontend_contains_featured_and_mikan_surfaces():
     html = (root / "cinebridge" / "static" / "index.html").read_text(encoding="utf-8")
     for marker in (
         'action === "featured-category"',
+        'action === "featured-group"',
+        "renderFeaturedMainTabsHtml",
+        "data-main-group",
+        "renderMikanBrowseHtml",
+        "mikan-follow",
+        "mikan-browse",
+        "mikan-season-select",
+        "downloadDialog",
+        "confirm-download",
+        "renderDownloadConfirmDialog",
+        "state.searchTarget",
         'action === "focus-featured"',
         "renderFeaturedBoardHtml",
         "featured-synopsis",
@@ -411,7 +464,18 @@ def test_frontend_contains_featured_and_mikan_surfaces():
         '/api/cue/featured',
     ):
         assert marker in js
-    for marker in (".featured-layout", ".featured-board", ".featured-backdrop", ".mikan-card"):
+    for marker in (
+        ".featured-layout",
+        ".featured-board",
+        ".featured-backdrop",
+        ".mikan-card",
+        ".featured-main-tabs",
+        ".featured-group-glow",
+        ".mikan-browse",
+        ".download-confirm-dialog",
+        "--synopsis-lines",
+        ".featured-synopsis-wrap",
+    ):
         assert marker in css
     assert 'id="open-mikan-btn"' in html
     assert 'id="mikan-count"' in html
@@ -423,5 +487,6 @@ def test_frontend_contains_featured_and_mikan_surfaces():
     assert "open-featured-detail" in js
     assert "featured-detail-dialog" in html
     assert 'id="featured-detail-dialog"' in html
+    assert 'id="download-dialog"' in html
     assert "overflow-y: auto" in css
     assert "nth-child(n + 7)" not in css

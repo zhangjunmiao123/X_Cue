@@ -613,6 +613,15 @@ def test_xunlei_auto_category_routes_available_dirs_and_falls_back():
     assert captures[-1]["params"]["parent_folder_id"] == "id-collection"
     assert captures[-1]["params"]["parent_folder_path"] == collection
 
+    adapter.target_category = "tv"
+    adapter.submit(MAGNET, "/沙丘2 2024 [a1a1a1a1]")
+    assert captures[-1]["params"]["parent_folder_id"] == "id-tv"
+    assert captures[-1]["params"]["parent_folder_path"] == tv
+
+    adapter.target_category = "anime"
+    with pytest.raises(ValueError, match="动画"):
+        adapter.prepare("/沙丘2 2024 [a1a1a1a1]")
+
 
 def test_xunlei_disk_guard_checks_the_selected_directory():
     movie = "/vol2/1000/【电影】/"
@@ -730,3 +739,58 @@ def test_frontend_uses_xunlei_download_instead_of_local_downloader():
     assert "下载器打开" not in js
     assert "open-magnet" not in js
     assert "/api/115/" not in js
+    assert "body: { resource_id: item.id }" not in js
+
+
+def test_engine_keeps_explicit_download_target_for_xunlei(tmp_path):
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    store = app.state.store
+    engine = app.state.engine
+    conn = store.save_connection(
+        {
+            "name": "飞牛迅雷",
+            "kind": "xunlei",
+            "config": {"url": "http://127.0.0.1:23754"},
+            "enabled": True,
+        }
+    )
+    resource = store.cache_resource(
+        {
+            "title": "Target Show",
+            "name": "Target.Show.S01E01.mkv",
+            "magnet": MAGNET,
+            "size": 1,
+            "format": "magnet",
+        },
+        "import",
+    )
+    seen = []
+
+    class TargetSpy:
+        def __init__(self, config):
+            self.last_submit_note = ""
+            self.target_category = ""
+
+        def prepare(self, folder):
+            seen.append(("prepare", self.target_category))
+            return ""
+
+        def submit(self, magnet, folder):
+            seen.append(("submit", self.target_category))
+
+        def status(self, info_hash, folder=""):
+            return {"status": "downloading", "progress": 0}
+
+        def media_files(self, folder):
+            return []
+
+        def close(self):
+            return None
+
+    engine.downloader_factory = lambda connection: TargetSpy(connection["config"])
+    task = engine.enqueue_resource(resource["id"], conn["id"], target="tv")
+    assert task["target"] == "tv"
+    engine.tick()
+    assert store.task(task["id"])["status"] in ("submitted", "downloading")
+    assert seen[0] == ("prepare", "tv")
+    assert seen[1] == ("submit", "tv")

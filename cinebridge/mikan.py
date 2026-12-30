@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import contextlib
 import email.utils
+import html
 import json
 import re
 import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -29,7 +32,11 @@ SUBS_KEY = "mikan_subscriptions"
 AUTO_KEY = "mikan_auto_download"
 LAST_POLL_KEY = "mikan_last_poll"
 POLL_INTERVAL = 600
+SEASON_NAMES = ("冬", "春", "夏", "秋")
+SEASON_LABELS = {"冬": "冬季", "春": "春季", "夏": "夏季", "秋": "秋季"}
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 USER_AGENT = f"X_Cue/{__version__} (self-hosted anime RSS tracker; https://github.com/zhangjunmiao123/X_Cue)"
+MIKAN_IMAGE_RE = re.compile(r"images/Bangumi/\d{6}/[0-9a-f]+\.(?:jpg|jpeg|png|webp)", re.I)
 
 _BATCH_PATTERNS = (
     re.compile(r"\[\s*\d{1,4}\s*[-~–—]\s*\d{1,4}\s*\]"),
@@ -242,6 +249,138 @@ def parse_feed(data: bytes) -> tuple[str, list[dict]]:
     return channel_title, items
 
 
+def _mikan_season(now: datetime | None = None) -> tuple[int, str]:
+    current = now or datetime.now(SHANGHAI)
+    return current.year, SEASON_NAMES[(current.month - 1) // 3]
+
+
+def _mikan_season_label(year: int, season: str) -> str:
+    return f"{year} {SEASON_LABELS.get(season, season)}番组"
+
+
+def _mikan_season_options(now: datetime | None = None, min_year: int = 2012) -> list[dict]:
+    current = now or datetime.now(SHANGHAI)
+    year, season = _mikan_season(current)
+    index = SEASON_NAMES.index(season)
+    options: list[dict] = []
+
+    def add(option_year: int, option_index: int):
+        option_season = SEASON_NAMES[option_index]
+        option = {
+            "year": option_year,
+            "season": option_season,
+            "label": _mikan_season_label(option_year, option_season),
+        }
+        if option not in options:
+            options.append(option)
+
+    next_index = (index + 1) % 4
+    add(year + (1 if next_index == 0 else 0), next_index)
+    loop_year, loop_index = year, index
+    while loop_year >= min_year:
+        add(loop_year, loop_index)
+        loop_index -= 1
+        if loop_index < 0:
+            loop_year -= 1
+            loop_index = 3
+    return options
+
+
+def _plain_text(value) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", str(value or "")))).strip()
+
+
+def valid_mikan_image_rel(rel: str) -> bool:
+    return bool(MIKAN_IMAGE_RE.fullmatch(str(rel or "")))
+
+
+def _mikan_proxy_poster(src: str) -> str:
+    """Map a Mikan CDN poster to the local cache route allowed by the CSP."""
+    if not src:
+        return ""
+    parts = urlsplit(src)
+    if (parts.hostname or "").lower() not in MIKAN_HOSTS:
+        return ""
+    rel = parts.path.lstrip("/")
+    return "/api/mikan/image/" + rel if valid_mikan_image_rel(rel) else ""
+
+
+def fetch_mikan_image(rel: str, limit: int = 5 * 1024 * 1024) -> bytes:
+    if not valid_mikan_image_rel(rel):
+        raise ValueError("Mikan 图片地址不受信任")
+    url = f"{MIKAN_BASE}/{rel}?{urlencode({'width': 400, 'height': 400, 'format': 'webp'})}"
+    with httpx.Client(
+        timeout=httpx.Timeout(15.0, connect=8.0),
+        follow_redirects=False,
+        headers={"User-Agent": USER_AGENT, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"},
+    ) as client:
+        response = client.get(url)
+        response.raise_for_status()
+        content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+        if not content_type.startswith("image/"):
+            raise ValueError("Mikan 图片类型不正确")
+        data = bytearray()
+        for chunk in response.iter_bytes():
+            data.extend(chunk)
+            if len(data) > limit:
+                raise ValueError("Mikan 图片超过大小限制")
+        if not data:
+            raise ValueError("Mikan 图片为空")
+        return bytes(data)
+
+
+def parse_mikan_schedule(fragment: str) -> dict[str, list[dict]]:
+    """Parse the weekday / movie / OVA HTML fragments returned by Mikan."""
+    days: dict[str, list[dict]] = {str(index): [] for index in range(9)}
+    starts = [
+        (match.start(), match.group(1))
+        for match in re.finditer(r'<div class="sk-bangumi" data-dayofweek="(\d+)">', fragment, re.I)
+    ]
+    for position, (start, day) in enumerate(starts):
+        end = starts[position + 1][0] if position + 1 < len(starts) else len(fragment)
+        section = fragment[start:end]
+        seen: set[str] = set()
+        for card in re.finditer(r"<li\b[^>]*>(.*?)</li>", section, re.S | re.I):
+            block = card.group(1)
+            id_match = re.search(r'data-bangumiid="(\d+)"', block, re.I)
+            if not id_match:
+                continue
+            link_match = re.search(
+                r'<a\b[^>]*href="/Home/Bangumi/(\d+)"[^>]*>(.*?)</a>',
+                block,
+                re.S | re.I,
+            )
+            if not link_match:
+                continue
+            title_match = re.search(r'title="([^"]+)"', link_match.group(0), re.I)
+            title = html.unescape(title_match.group(1)) if title_match else _plain_text(link_match.group(2))
+            id_value = id_match.group(1)
+            if not title or id_value in seen:
+                continue
+            seen.add(id_value)
+            poster_match = re.search(r'data-src="([^"]+)"', block, re.I)
+            poster = html.unescape(poster_match.group(1)) if poster_match else ""
+            if poster.startswith("/images/"):
+                poster = MIKAN_BASE + poster
+            updated_match = re.search(
+                r'<div[^>]*class="[^"]*date-text[^"]*"[^>]*>(.*?)</div>',
+                block,
+                re.S | re.I,
+            )
+            updated = _plain_text(updated_match.group(1)) if updated_match else ""
+            days.setdefault(day, []).append(
+                {
+                    "id": id_value,
+                    "title": title,
+                    "poster": poster,
+                    "image": _mikan_proxy_poster(poster),
+                    "updated": updated,
+                    "url": f"{MIKAN_BASE}/Home/Bangumi/{id_value}",
+                }
+            )
+    return days
+
+
 class MikanTracker:
     def __init__(self, store, enqueue, client_factory=None, clock=None):
         self.store = store
@@ -254,6 +393,8 @@ class MikanTracker:
             self._last_poll = float(store.get_setting(LAST_POLL_KEY, "0") or 0)
         except (TypeError, ValueError):
             self._last_poll = 0.0
+        self._browse_lock = threading.RLock()
+        self._browse_cache: dict[tuple[int, str], tuple[float, dict]] = {}
 
     def _now(self) -> float:
         return float(self._clock())
@@ -297,6 +438,7 @@ class MikanTracker:
             "rss_url": sub.get("rss_url") or "",
             "bangumi_id": sub.get("bangumi_id") or "",
             "subgroup_id": sub.get("subgroup_id") or "",
+            "target": str(sub.get("target") or "anime"),
             "enabled": bool(sub.get("enabled", True)),
             "auto_download": bool(sub.get("auto_download", True)),
             "added_at": float(sub.get("added_at") or 0),
@@ -319,7 +461,69 @@ class MikanTracker:
                 "subscriptions": [self._public_sub(sub) for sub in subs],
             }
 
-    def add_subscription(self, input_value: str, name: str = "", auto_download: bool = True) -> dict:
+    def browse_season(self, year=None, season=None) -> dict:
+        now_dt = datetime.fromtimestamp(self._now(), SHANGHAI)
+        current_year, current_season = _mikan_season(now_dt)
+        value = str(season or "").strip()
+        aliases = {"winter": "冬", "spring": "春", "summer": "夏", "fall": "秋", "autumn": "秋"}
+        season_key = aliases.get(value.casefold(), value) or current_season
+        if season_key not in SEASON_NAMES:
+            raise ValueError("无效的 Mikan 季度")
+        try:
+            season_year = int(year) if year is not None else current_year
+        except (TypeError, ValueError):
+            raise ValueError("无效的 Mikan 年份") from None
+        if season_year < 2000 or season_year > current_year + 1:
+            raise ValueError("无效的 Mikan 年份")
+        cache_key = (season_year, season_key)
+        now_ts = self._now()
+        with self._browse_lock:
+            cached = self._browse_cache.get(cache_key)
+            if cached and now_ts - cached[0] < 900:
+                return cached[1]
+        client = self._client_factory()
+        try:
+            response = client.get(
+                MIKAN_BASE + "/Home/BangumiCoverFlowByDayOfWeek",
+                params={"year": season_year, "seasonStr": season_key},
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "zh-CN,zh;q=0.9",
+                },
+            )
+            response.raise_for_status()
+            days = parse_mikan_schedule(response.text)
+        except Exception:
+            raise ValueError("Mikan 番组表暂时无法读取，请稍后重试") from None
+        finally:
+            with contextlib.suppress(Exception):
+                client.close()
+        payload = {
+            "ok": True,
+            "year": season_year,
+            "season": season_key,
+            "label": _mikan_season_label(season_year, season_key),
+            "default_day": (now_dt.weekday() + 1) % 7,
+            "today": now_dt.date().isoformat(),
+            "seasons": _mikan_season_options(now_dt),
+            "days": days,
+            "fetched_at": int(now_ts),
+        }
+        with self._browse_lock:
+            self._browse_cache[cache_key] = (now_ts, payload)
+        return payload
+
+    def add_subscription(
+        self,
+        input_value: str,
+        name: str = "",
+        auto_download: bool = True,
+        download_existing: bool = False,
+        target: str = "anime",
+    ) -> dict:
+        target = str(target or "anime").strip().lower()
+        if target not in ("movie", "tv", "anime"):
+            raise ValueError("无效的下载目录")
         normalized = normalize_mikan_input(input_value)
         with self._lock:
             for sub in self._decode_subs():
@@ -336,7 +540,6 @@ class MikanTracker:
         if not display_name:
             display_name = f"Mikan 番剧 {normalized['bangumi_id']}"
         now = self._now()
-        handled = sorted({item["key"] for item in items})
         sub = {
             "id": uuid.uuid4().hex,
             "name": display_name,
@@ -345,14 +548,54 @@ class MikanTracker:
             "subgroup_id": normalized["subgroup_id"],
             "enabled": True,
             "auto_download": bool(auto_download),
+            "target": target,
             "added_at": now,
             "last_checked": now,
             "last_error": "",
-            "handled": handled,
+            "handled": [],
             "downloaded": [],
-            "latest": self._latest(items, set(handled), set()),
+            "latest": [],
             "last_download": None,
         }
+        handled: set[str] = set()
+        downloaded: set[str] = set()
+        if download_existing and auto_download:
+            groups: dict[str, list[dict]] = {}
+            for item in items:
+                key = item["key"]
+                if key.startswith("batch:"):
+                    handled.add(key)
+                else:
+                    groups.setdefault(key, []).append(item)
+            if self._has_downloader():
+                quality_pref = self._quality_pref()
+                errors = []
+                for key, candidates in groups.items():
+                    chosen = choose_release(candidates, quality_pref)
+                    if chosen is None:
+                        continue
+                    title = self._task_title(sub, chosen)
+                    try:
+                        task = self._enqueue(title, chosen["magnet"], target)
+                    except Exception as exc:
+                        message = self._safe_error(exc)
+                        if message not in errors:
+                            errors.append(message)
+                        continue
+                    handled.add(key)
+                    downloaded.add(key)
+                    sub["last_download"] = {
+                        "title": title,
+                        "task_id": str((task or {}).get("id") or ""),
+                        "at": now,
+                    }
+                if errors:
+                    sub["last_error"] = "；".join(errors[:2])
+        else:
+            handled = {item["key"] for item in items}
+        sub["handled"] = sorted(handled)
+        sub["downloaded"] = sorted(downloaded)
+        sub["latest"] = self._latest(items, handled, downloaded)
         with self._lock:
             subs = self._decode_subs()
             for existing in subs:
@@ -525,7 +768,7 @@ class MikanTracker:
                     continue
                 title = self._task_title(sub, chosen)
                 try:
-                    task = self._enqueue(title, chosen["magnet"])
+                    task = self._enqueue(title, chosen["magnet"], str(sub.get("target") or "anime"))
                 except Exception as exc:
                     message = self._safe_error(exc)
                     if message not in errors:

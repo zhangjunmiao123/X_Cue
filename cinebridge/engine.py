@@ -195,7 +195,10 @@ class Engine:
                         cached_item["info_hash"] = h
         return magnet
 
-    def enqueue_resource(self, rid, downloader_id=""):
+    def enqueue_resource(self, rid, downloader_id="", target=""):
+        target = str(target or "").strip().lower()
+        if target not in ("", "movie", "tv", "anime"):
+            raise ValueError("无效的下载目录")
         if not downloader_id:
             choices = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
             if choices:
@@ -206,9 +209,15 @@ class Engine:
         c = self.store.connection(downloader_id, private=True)
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             raise ValueError("请选择有效资源和已启用的迅雷或 CD2 连接")
-        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/"))
+        return self.store.enqueue(
+            item["title"],
+            self.resolve(rid),
+            c["id"],
+            c["config"].get("root", "/"),
+            target=target,
+        )
 
-    def _enqueue_mikan_release(self, title: str, magnet: str):
+    def _enqueue_mikan_release(self, title: str, magnet: str, target: str = "anime"):
         resource = self.store.cache_resource(
             {
                 "title": title,
@@ -219,7 +228,7 @@ class Engine:
             },
             "mikan",
         )
-        task = self.enqueue_resource(resource["id"], "")
+        task = self.enqueue_resource(resource["id"], "", target=target or "anime")
         self.wake()
         return task
 
@@ -253,6 +262,8 @@ class Engine:
                 if not connection or not connection["enabled"]:
                     raise ValueError("下载连接不可用或已停用")
                 remote = self.downloader_factory(connection)
+                if connection.get("kind") == "xunlei":
+                    remote.target_category = str(task.get("target") or "")
                 remote.prepare(task["folder"])
             except Exception as exc:
                 if isinstance(exc, XunleiAuthError):

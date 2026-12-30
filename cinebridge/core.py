@@ -455,6 +455,7 @@ class Store:
                   info_hash TEXT NOT NULL, downloader_id TEXT NOT NULL, folder TEXT NOT NULL,
                   status TEXT NOT NULL DEFAULT 'queued', progress REAL NOT NULL DEFAULT 0,
                   message TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '[]',
+                  target TEXT NOT NULL DEFAULT '',
                   created REAL NOT NULL, updated REAL NOT NULL, UNIQUE(info_hash,downloader_id));
                 CREATE TABLE IF NOT EXISTS resources(id TEXT PRIMARY KEY, source_id TEXT NOT NULL,
                   title TEXT NOT NULL, data TEXT NOT NULL, created REAL NOT NULL);
@@ -479,6 +480,9 @@ class Store:
                     db.execute("ALTER TABLE watchlist ADD COLUMN best_name TEXT NOT NULL DEFAULT ''")
                 if "best_resolution" not in columns:
                     db.execute("ALTER TABLE watchlist ADD COLUMN best_resolution INTEGER NOT NULL DEFAULT 0")
+                task_columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+                if "target" not in task_columns:
+                    db.execute("ALTER TABLE tasks ADD COLUMN target TEXT NOT NULL DEFAULT ''")
         except PermissionError as exc:
             raise PermissionError(perm_msg) from exc
         except sqlite3.OperationalError as exc:
@@ -717,7 +721,7 @@ class Store:
                         raise ValueError("连接仍被订阅使用")
             db.execute("DELETE FROM connections WHERE id=?", (cid,))
 
-    def enqueue(self, title, magnet, downloader_id, root):
+    def enqueue(self, title, magnet, downloader_id, root, target=""):
         canonical_magnet, h = normalize_magnet(magnet)
         if not isinstance(root, str) or not root.startswith("/") or ".." in root.split("/") or "\\" in root:
             raise ValueError("目标目录须为绝对路径")
@@ -733,15 +737,21 @@ class Store:
                 tid, old_status = existing[0], existing[1]
                 if old_status in ("cancelled", "failed"):
                     db.execute(
-                        "UPDATE tasks SET title=?,magnet=?,folder=?,status='queued',progress=0,message='已重新提交',updated=? WHERE id=?",
-                        (title[:200], canonical_magnet, folder, now, tid),
+                        "UPDATE tasks SET title=?,magnet=?,folder=?,target=?,status='queued',progress=0,message='已重新提交',updated=? WHERE id=?",
+                        (title[:200], canonical_magnet, folder, str(target or ""), now, tid),
+                    )
+                elif old_status == "queued":
+                    # 同一磁力尚未提交时，以用户最新一次确认的目录为准。
+                    db.execute(
+                        "UPDATE tasks SET target=?,updated=? WHERE id=?",
+                        (str(target or ""), now, tid),
                     )
             else:
                 tid = uuid.uuid4().hex
                 db.execute(
-                    "INSERT INTO tasks(id,title,magnet,info_hash,downloader_id,folder,created,updated) "
-                    "VALUES (?,?,?,?,?,?,?,?)",
-                    (tid, title[:200], canonical_magnet, h, downloader_id, folder, now, now),
+                    "INSERT INTO tasks(id,title,magnet,info_hash,downloader_id,folder,target,created,updated) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (tid, title[:200], canonical_magnet, h, downloader_id, folder, str(target or ""), now, now),
                 )
             saved = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
         return self._decode_task(saved)

@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -50,18 +51,125 @@ ANILIST_IMAGE_PATH_RE = re.compile(
 )
 SIMKL_IMAGE_TOKEN_RE = re.compile(r"^\d{1,8}/[A-Za-z0-9_-]{1,80}$")
 
+FEATURED_GROUP_ORDER = ("movie", "tv", "anime")
+FEATURED_GROUPS = (
+    {
+        "id": "movie",
+        "name": "电影推荐",
+        "source": "simkl",
+        "default_category": "movie_trending",
+        "target": "movie",
+        "theme": "movie",
+    },
+    {
+        "id": "tv",
+        "name": "剧集推荐",
+        "source": "simkl",
+        "default_category": "tv_trending",
+        "target": "tv",
+        "theme": "tv",
+    },
+    {
+        "id": "anime",
+        "name": "动画推荐",
+        "source": "anilist",
+        "default_category": "anime_trending",
+        "target": "anime",
+        "theme": "anime",
+    },
+    {
+        "id": "mikan",
+        "name": "Mikan追番",
+        "source": "mikan",
+        "default_category": "",
+        "target": "anime",
+        "theme": "mikan",
+        "kind": "mikan",
+    },
+)
+
+# Simkl's genre pages. Animation is deliberately omitted from both movie and
+# TV lists because it has its own top-level group on X_Cue.
+SIMKL_MOVIE_GENRES = (
+    ("action", "动作"),
+    ("adventure", "冒险"),
+    ("comedy", "喜剧"),
+    ("crime", "犯罪"),
+    ("documentary", "纪录"),
+    ("drama", "剧情"),
+    ("family", "家庭"),
+    ("fantasy", "奇幻"),
+    ("history", "历史"),
+    ("horror", "恐怖"),
+    ("music", "音乐"),
+    ("mystery", "悬疑"),
+    ("romance", "爱情"),
+    ("science-fiction", "科幻"),
+    ("thriller", "惊悚"),
+    ("war", "战争"),
+    ("western", "西部"),
+)
+SIMKL_TV_GENRES = (
+    ("action", "动作"),
+    ("adventure", "冒险"),
+    ("comedy", "喜剧"),
+    ("crime", "犯罪"),
+    ("drama", "剧情"),
+    ("family", "家庭"),
+    ("fantasy", "奇幻"),
+    ("history", "历史"),
+    ("horror", "恐怖"),
+    ("mystery", "悬疑"),
+    ("romance", "爱情"),
+    ("science-fiction", "科幻"),
+    ("thriller", "惊悚"),
+    ("war", "战争"),
+    ("western", "西部"),
+)
+
+ANILIST_GENRES = (
+    "Action",
+    "Adventure",
+    "Comedy",
+    "Drama",
+    "Fantasy",
+    "Romance",
+    "Sci-Fi",
+    "Slice of Life",
+    "Mystery",
+    "Supernatural",
+    "Sports",
+    "Music",
+    "Horror",
+    "Psychological",
+    "Mecha",
+    "Mahou Shoujo",
+    "Thriller",
+    "Ecchi",
+)
+
+
+def _genre_slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(value or "").casefold()).strip("_") or "genre"
+
+
+def _genre_category_id(group: str, slug: str) -> str:
+    return f"{group}_genre_{_genre_slug(slug)}"
+
+
 FEATURED_CATEGORY_ORDER = (
-    "anime_season",
-    "anime_trending",
     "movie_trending",
+    "movie_new",
+    "movie_top",
+    *(_genre_category_id("movie", slug) for slug, _ in SIMKL_MOVIE_GENRES),
     "tv_trending",
-    "anime_airing",
+    "tv_new",
+    "tv_top",
+    *(_genre_category_id("tv", slug) for slug, _ in SIMKL_TV_GENRES),
+    "anime_trending",
+    "anime_season",
     "anime_top",
-    "movie_rated",
-    "tv_rated",
-    "anime_movies",
-    "anime_action",
-    "anime_romance",
+    *(_genre_category_id("anime", name) for name in ANILIST_GENRES),
 )
 
 
@@ -344,11 +452,13 @@ def _media_item(media: dict, rank: int, airing: dict | None = None) -> dict:
         value = str(value or "").strip()
         if value and value not in search_titles:
             search_titles.append(value)
+    english_title = str((titles.get("english") if isinstance(titles, dict) else "") or "").strip()
     return {
         "id": media.get("id"),
         "title": display,
         "original_title": original,
-        "english_title": str((titles.get("english") if isinstance(titles, dict) else "") or ""),
+        "english_title": english_title,
+        "search_query": english_title or original,
         "native_title": str((titles.get("native") if isinstance(titles, dict) else "") or ""),
         "search_titles": search_titles,
         "year": int(year) if isinstance(year, (int, float)) else None,
@@ -457,7 +567,7 @@ class DailyFeaturedSource:
     cache_key = ""
     # Bump when the per-item payload shape changes so today's cached payload is
     # replaced instead of being served without the new fields.
-    CACHE_VERSION = 3
+    CACHE_VERSION = 4
     RETRY_DELAY = 15 * 60
 
     def __init__(self, store, client_factory=None, clock=None):
@@ -569,6 +679,17 @@ class AniListFeatured(DailyFeaturedSource):
         season_label = _season_label(season)
         specs = [
             {
+                "id": "anime_trending",
+                "name": "近期热门",
+                "group": "anime",
+                "kind": "ranking",
+                "subtitle": "AniList 全站正在升温",
+                "board_title": "近期热门动画 TOP 20",
+                "eyebrow": "ANILIST TRENDING",
+                "query": "sort: [TRENDING_DESC]",
+                "per_page": 24,
+            },
+            {
                 "id": "anime_season",
                 "name": "当季新番",
                 "group": "anime",
@@ -578,27 +699,6 @@ class AniListFeatured(DailyFeaturedSource):
                 "eyebrow": "ANILIST DAILY",
                 "query": f"season: {season}, seasonYear: {year}, sort: [POPULARITY_DESC]",
                 "per_page": 24,
-            },
-            {
-                "id": "anime_trending",
-                "name": "动画趋势",
-                "group": "anime",
-                "kind": "ranking",
-                "subtitle": "AniList 全站正在升温",
-                "board_title": "动画趋势 TOP 20",
-                "eyebrow": "ANILIST TRENDING",
-                "query": "sort: [TRENDING_DESC]",
-                "per_page": 24,
-            },
-            {
-                "id": "anime_airing",
-                "name": "新番日历",
-                "group": "anime",
-                "kind": "schedule",
-                "subtitle": "接下来 7 天的更新",
-                "board_title": "接下来播出",
-                "eyebrow": "ANILIST AIRING",
-                "schedule": True,
             },
             {
                 "id": "anime_top",
@@ -612,40 +712,22 @@ class AniListFeatured(DailyFeaturedSource):
                 "per_page": 50,
                 "popularity_min": 20000,
             },
-            {
-                "id": "anime_movies",
-                "name": "动画电影",
-                "group": "anime",
-                "kind": "ranking",
-                "subtitle": "人气动画电影",
-                "board_title": "动画电影 TOP 20",
-                "eyebrow": "ANILIST FILMS",
-                "query": "format: MOVIE, sort: [POPULARITY_DESC]",
-                "per_page": 24,
-            },
-            {
-                "id": "anime_action",
-                "name": "热血冒险",
-                "group": "anime",
-                "kind": "ranking",
-                "subtitle": "动作与冒险题材",
-                "board_title": "热血冒险 TOP 20",
-                "eyebrow": "ANILIST GENRE",
-                "query": 'genre_in: ["Action", "Adventure"], sort: [POPULARITY_DESC]',
-                "per_page": 24,
-            },
-            {
-                "id": "anime_romance",
-                "name": "恋爱日常",
-                "group": "anime",
-                "kind": "ranking",
-                "subtitle": "恋爱与治愈日常",
-                "board_title": "恋爱日常 TOP 20",
-                "eyebrow": "ANILIST GENRE",
-                "query": 'genre_in: ["Romance", "Slice of Life"], sort: [POPULARITY_DESC]',
-                "per_page": 24,
-            },
         ]
+        for genre in ANILIST_GENRES:
+            label = _genre_labels([genre])[0]
+            specs.append(
+                {
+                    "id": _genre_category_id("anime", genre),
+                    "name": label,
+                    "group": "anime",
+                    "kind": "ranking",
+                    "subtitle": f"AniList {label}类型",
+                    "board_title": f"{label}动画 TOP 20",
+                    "eyebrow": "ANILIST GENRE",
+                    "query": f"genre: {json.dumps(genre)}, sort: [POPULARITY_DESC]",
+                    "per_page": 24,
+                }
+            )
         categories = []
         for spec in specs:
             items = self._fetch_category(client, spec, now)
@@ -760,56 +842,267 @@ class SimklFeatured(DailyFeaturedSource):
         series = self._get_trending(client, "tv")
         movie_items = [self._simkl_item(row, "movie", index + 1) for index, row in enumerate(movies[:20])]
         tv_items = [self._simkl_item(row, "tv", index + 1) for index, row in enumerate(series[:20])]
-        movie_rated = self._rated_items(movies, "movie")
-        tv_rated = self._rated_items(series, "tv")
         if not movie_items or not tv_items:
             raise FeaturedError("Simkl 榜单为空")
-        return [
+        site_specs = [
             {
-                "id": "movie_trending",
-                "name": "热门电影",
+                "id": "movie_new",
                 "group": "movie",
-                "kind": "ranking",
-                "subtitle": "Simkl 本周电影趋势",
-                "board_title": "热门电影 TOP 20",
-                "eyebrow": "SIMKL TRENDING",
-                "source": self.source_id,
-                "items": movie_items,
+                "kind": "movie",
+                "path": "/movies/new/new/",
+                "name": "最新上线",
+                "subtitle": "Simkl 已上线新片",
+                "board_title": "最新上线电影 TOP 20",
+                "eyebrow": "SIMKL NEW",
+                "genre_label": "",
             },
             {
-                "id": "movie_rated",
-                "name": "口碑电影",
+                "id": "movie_top",
                 "group": "movie",
-                "kind": "ranking",
-                "subtitle": "本周热门中评分最高",
-                "board_title": "口碑电影 TOP 20",
-                "eyebrow": "SIMKL RATED",
-                "source": self.source_id,
-                "items": movie_rated,
-            },
-            {
-                "id": "tv_trending",
-                "name": "热门剧集",
-                "group": "tv",
-                "kind": "ranking",
-                "subtitle": "Simkl 本周剧集趋势",
-                "board_title": "热门剧集 TOP 20",
-                "eyebrow": "SIMKL TRENDING",
-                "source": self.source_id,
-                "items": tv_items,
-            },
-            {
-                "id": "tv_rated",
-                "name": "口碑剧集",
-                "group": "tv",
-                "kind": "ranking",
-                "subtitle": "本周热门中评分最高",
-                "board_title": "口碑剧集 TOP 20",
-                "eyebrow": "SIMKL RATED",
-                "source": self.source_id,
-                "items": tv_rated,
+                "kind": "movie",
+                "path": "/movies/all/top-rated/all-years/",
+                "name": "高分电影",
+                "subtitle": "Simkl 全年代 Top Rated",
+                "board_title": "高分电影 TOP 20",
+                "eyebrow": "SIMKL TOP RATED",
+                "genre_label": "",
             },
         ]
+        for slug, label in SIMKL_MOVIE_GENRES:
+            site_specs.append(
+                {
+                    "id": _genre_category_id("movie", slug),
+                    "group": "movie",
+                    "kind": "movie",
+                    "path": f"/movies/{slug}/",
+                    "name": label,
+                    "subtitle": f"Simkl {label}电影",
+                    "board_title": f"{label}电影 TOP 20",
+                    "eyebrow": "SIMKL GENRE",
+                    "genre_label": label,
+                }
+            )
+        site_specs.extend(
+            [
+                {
+                    "id": "tv_new",
+                    "group": "tv",
+                    "kind": "tv",
+                    "path": "/tv/premieres/new/",
+                    "name": "最新上线",
+                    "subtitle": "Simkl 已上线新剧",
+                    "board_title": "最新上线剧集 TOP 20",
+                    "eyebrow": "SIMKL NEW",
+                    "genre_label": "",
+                },
+                {
+                    "id": "tv_top",
+                    "group": "tv",
+                    "kind": "tv",
+                    "path": "/tv/all/top-rated/all-years/",
+                    "name": "高分剧集",
+                    "subtitle": "Simkl 全年代 Top Rated",
+                    "board_title": "高分剧集 TOP 20",
+                    "eyebrow": "SIMKL TOP RATED",
+                    "genre_label": "",
+                },
+            ]
+        )
+        for slug, label in SIMKL_TV_GENRES:
+            site_specs.append(
+                {
+                    "id": _genre_category_id("tv", slug),
+                    "group": "tv",
+                    "kind": "tv",
+                    "path": f"/tv/{slug}/",
+                    "name": label,
+                    "subtitle": f"Simkl {label}剧集",
+                    "board_title": f"{label}剧集 TOP 20",
+                    "eyebrow": "SIMKL GENRE",
+                    "genre_label": label,
+                }
+            )
+
+        def load_site(spec):
+            try:
+                return spec, self._fetch_simkl_site_items(
+                    client, spec["path"], spec["kind"], spec["genre_label"]
+                )
+            except Exception:
+                return spec, []
+
+        site_items = {}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for spec, items in pool.map(load_site, site_specs):
+                if items:
+                    site_items[spec["id"]] = items
+        for required in ("movie_new", "movie_top", "tv_new", "tv_top"):
+            if not site_items.get(required):
+                raise FeaturedError(f"Simkl 榜单为空：{required}")
+
+        categories = [
+            self._make_category(
+                "movie_trending",
+                "热门电影",
+                "movie",
+                "Simkl 本周电影趋势",
+                "热门电影 TOP 20",
+                "SIMKL TRENDING",
+                movie_items,
+            )
+        ]
+        for spec in site_specs:
+            if spec["group"] == "movie" and spec["id"] in site_items:
+                categories.append(
+                    self._make_category(
+                        spec["id"],
+                        spec["name"],
+                        spec["group"],
+                        spec["subtitle"],
+                        spec["board_title"],
+                        spec["eyebrow"],
+                        site_items[spec["id"]],
+                    )
+                )
+        categories.append(
+            self._make_category(
+                "tv_trending",
+                "热门剧集",
+                "tv",
+                "Simkl 本周剧集趋势",
+                "热门剧集 TOP 20",
+                "SIMKL TRENDING",
+                tv_items,
+            )
+        )
+        for spec in site_specs:
+            if spec["group"] == "tv" and spec["id"] in site_items:
+                categories.append(
+                    self._make_category(
+                        spec["id"],
+                        spec["name"],
+                        spec["group"],
+                        spec["subtitle"],
+                        spec["board_title"],
+                        spec["eyebrow"],
+                        site_items[spec["id"]],
+                    )
+                )
+        return categories
+
+    def _make_category(self, category_id, name, group, subtitle, board_title, eyebrow, items):
+        return {
+            "id": category_id,
+            "name": name,
+            "group": group,
+            "kind": "ranking",
+            "subtitle": subtitle,
+            "board_title": board_title,
+            "eyebrow": eyebrow,
+            "source": self.source_id,
+            "items": items,
+        }
+
+    @staticmethod
+    def _fetch_simkl_site_items(client, path: str, kind: str, genre_label: str = "") -> list[dict]:
+        response = client.get(
+            f"https://simkl.com{path}",
+            headers={
+                "User-Agent": DESKTOP_BROWSER_UA,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        )
+        response.raise_for_status()
+        return SimklFeatured._parse_simkl_site_items(response.text, kind, genre_label)[:20]
+
+    @staticmethod
+    def _parse_simkl_site_items(text: str, kind: str, genre_label: str = "") -> list[dict]:
+        pattern = re.compile(
+            r'<table\b(?=[^>]*class="[^"]*rightPostersContainer[^"]*")'
+            r'(?=[^>]*id="c(\d+)")[^>]*>(.*?)</table>',
+            re.S | re.I,
+        )
+        poster_pattern = re.compile(r"simkl\.in/posters/(\d{1,8}/[A-Za-z0-9_-]{1,80})_m\.jpg", re.I)
+        results = []
+        seen = set()
+        for match in pattern.finditer(text):
+            card_id, block = match.group(1), match.group(2)
+            link = re.search(r'<a[^>]+href="/(movies|tv)/(\d+)/[^"]+"', block, re.I)
+            if not link or link.group(1).casefold() != ("movies" if kind == "movie" else "tv"):
+                continue
+            item_id = link.group(2)
+            if item_id in seen:
+                continue
+            title_match = re.search(
+                r'<div[^>]*class="[^"]*SimklTVPosterAltText[^"]*"[^>]*>(.*?)</div>',
+                block,
+                re.S | re.I,
+            )
+            if title_match:
+                title = _clean_text(title_match.group(1))
+            else:
+                alt_match = re.search(r'<img[^>]+alt="([^"]*)"', block, re.I)
+                title = _clean_text(alt_match.group(1)) if alt_match else ""
+            if not title:
+                continue
+            poster_match = poster_pattern.search(block)
+            poster_token = poster_match.group(1) if poster_match else ""
+            poster_url = (
+                f"/api/featured/image/simkl/poster/{poster_token}"
+                if valid_simkl_image_token(poster_token)
+                else ""
+            )
+            rating = None
+            ratings_block = re.search(
+                r'<div[^>]*class="[^"]*SimklTVPosterRatings[^"]*"[^>]*>(.*?)</div>',
+                block,
+                re.S | re.I,
+            )
+            if ratings_block:
+                numbers = re.findall(r">\s*(\d+(?:\.\d+)?)\s*<", ratings_block.group(1))
+                if numbers:
+                    rating = round(float(numbers[-1]), 1)
+            results.append(
+                {
+                    "id": card_id or item_id,
+                    "title": title,
+                    "original_title": title,
+                    "english_title": title,
+                    "native_title": "",
+                    "search_titles": [title],
+                    "search_query": title,
+                    "year": None,
+                    "format": kind,
+                    "format_label": "电影" if kind == "movie" else "剧集",
+                    "rating": rating,
+                    "genres": [],
+                    "genre_labels": [genre_label] if genre_label else [],
+                    "overview": "",
+                    "overview_lang": "en",
+                    "poster": poster_url,
+                    "banner": "",
+                    "rank": len(results) + 1,
+                    "episode": 0,
+                    "episodes_total": None,
+                    "duration_minutes": None,
+                    "status": "",
+                    "status_label": "",
+                    "source_material": "",
+                    "source_material_label": "",
+                    "studio": "",
+                    "country": "",
+                    "popularity": None,
+                    "favourites": None,
+                    "votes": None,
+                    "airing_at": 0,
+                    "runtime": "",
+                    "source": "simkl",
+                    "site_url": f"https://simkl.com/{link.group(1)}/{item_id}/",
+                }
+            )
+            seen.add(item_id)
+        return results
 
     @staticmethod
     def _get_trending(client, kind: str) -> list[dict]:
@@ -847,6 +1140,7 @@ class SimklFeatured(DailyFeaturedSource):
             "english_title": title,
             "native_title": "",
             "search_titles": [title],
+            "search_query": title,
             "year": _year_from_value(row.get("release_date")),
             "format": kind,
             "format_label": "电影" if kind == "movie" else "剧集",
@@ -1000,6 +1294,8 @@ class FeaturedLocalizer:
             item["episodes_total"] = entry["episodes_total"]
         if not item.get("duration_minutes") and entry.get("duration_minutes"):
             item["duration_minutes"] = entry["duration_minutes"]
+        if not item.get("year") and entry.get("year"):
+            item["year"] = entry["year"]
         for field in (
             "region",
             "directors",
@@ -1276,6 +1572,11 @@ class FeaturedLocalizer:
             "tmdb_rating": round(float(best.get("vote_average") or 0), 1) or None,
             "tmdb_votes": int(best.get("vote_count") or 0) or None,
         }
+        release_year = _year_from_value(
+            best.get("first_air_date" if media_type == "tv" else "release_date")
+        )
+        if release_year:
+            result["year"] = release_year
         if _has_cjk(localized_title):
             result["title"] = localized_title
         if _has_cjk(overview):
@@ -1681,6 +1982,7 @@ class FeaturedHub:
         payload = {
             "source": "anilist+simkl",
             "categories": categories,
+            "groups": [dict(group) for group in FEATURED_GROUPS],
             "date": max(dates) if dates else "",
             "today": self._clock().date().isoformat(),
             "updated_at": max(int(anilist.get("updated_at") or 0), int(simkl.get("updated_at") or 0)),

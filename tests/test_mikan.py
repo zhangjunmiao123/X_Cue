@@ -1,24 +1,30 @@
 from __future__ import annotations
 
+import base64
 import email.utils
 import hashlib
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from xml.sax.saxutils import escape
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from cinebridge import app as app_mod
 from cinebridge.app import create_app
 from cinebridge.core import Store
 from cinebridge.mikan import (
     MikanTracker,
+    _mikan_season_options,
     choose_release,
     extract_episode,
     is_batch_title,
     magnet_from_enclosure,
     normalize_mikan_input,
     parse_feed,
+    parse_mikan_schedule,
     release_resolution,
 )
 
@@ -146,7 +152,7 @@ def test_mikan_baseline_then_new_episode_downloads_once(tmp_path):
     }
     sent = []
 
-    def enqueue(title, magnet):
+    def enqueue(title, magnet, target="anime"):
         sent.append((title, magnet))
         return {"id": "task-1"}
 
@@ -200,7 +206,7 @@ def test_mikan_subscription_auto_off_and_1080p_only_waiting(tmp_path):
     sent = []
     tracker = MikanTracker(
         _store(tmp_path / "a"),
-        lambda title, magnet: sent.append((title, magnet)) or {"id": "t"},
+        lambda title, magnet, target="anime": sent.append((title, magnet)) or {"id": "t"},
         client_factory=lambda: FakeClient(feed_state),
         clock=Clock(now),
     )
@@ -226,7 +232,7 @@ def test_mikan_subscription_auto_off_and_1080p_only_waiting(tmp_path):
     }
     tracker = MikanTracker(
         store,
-        lambda title, magnet: sent.append((title, magnet)) or {"id": "t2"},
+        lambda title, magnet, target="anime": sent.append((title, magnet)) or {"id": "t2"},
         client_factory=lambda: FakeClient(feed_state),
         clock=Clock(now),
     )
@@ -368,3 +374,145 @@ def test_mikan_auto_download_enqueues_task_for_engine(tmp_path):
     assert submitted[0][0].startswith("magnet:?xt=urn:btih:")
     assert "番剧 测试番 第02话" in submitted[0][1]
     assert store.task(tasks[0]["id"])["status"] in ("submitted", "downloading")
+
+
+def test_mikan_first_follow_downloads_all_existing_episodes(tmp_path):
+    now = 1_800_000_000
+    feed_state = {
+        "xml": _rss(
+            "Mikan Project - 全部已有",
+            [
+                ("[Group A] 全部已有 - 01 [720P]", "all-ep1-720", now - 300),
+                ("[Group B] 全部已有 - 01 [1080P]", "all-ep1-1080", now - 200),
+                ("[Group A] 全部已有 - 02 [1080P]", "all-ep2-1080", now - 100),
+                ("[Group A] 全部已有 [01-02] [1080P]", "all-batch", now - 50),
+            ],
+        )
+    }
+    sent = []
+
+    def enqueue(title, magnet, target="anime"):
+        sent.append((title, magnet, target))
+        return {"id": f"task-{len(sent)}"}
+
+    tracker = MikanTracker(
+        _store(tmp_path),
+        enqueue,
+        client_factory=lambda: FakeClient(feed_state),
+        clock=Clock(now),
+    )
+    subscription = tracker.add_subscription(
+        "4056",
+        name="全部已有",
+        download_existing=True,
+        target="anime",
+    )
+    assert len(sent) == 2
+    assert {title for title, _magnet, _target in sent} == {
+        "番剧 全部已有 第01话",
+        "番剧 全部已有 第02话",
+    }
+    assert {target for _title, _magnet, target in sent} == {"anime"}
+    hashes = {hashlib.sha1(key.encode()).hexdigest() for key in ("all-ep1-1080", "all-ep2-1080")}
+    assert all(any(value in magnet for value in hashes) for _title, magnet, _target in sent)
+    assert subscription["downloaded_count"] == 2
+    assert subscription["target"] == "anime"
+    assert {item["state"] for item in subscription["latest"]} == {"downloaded", "handled"}
+
+
+def test_mikan_browse_season_parses_and_caches_weekdays(tmp_path):
+    now = 1_800_000_000
+    fragment = """
+    <div class="sk-bangumi" data-dayofweek="2">
+      <div id="data-row-2" class="row">星期二</div>
+      <div class="an-box"><ul class="list-inline an-ul">
+        <li>
+          <span data-src="/images/Bangumi/202607/936c616f.jpg?width=400&amp;height=400&amp;format=webp" data-bangumiid="4031"></span>
+          <div class="an-info"><div class="date-text">2026/12/16 更新</div>
+          <a href="/Home/Bangumi/4031" class="an-text" title="天是红河岸">天是红河岸</a></div>
+        </li>
+      </ul></div>
+    </div>
+    <div class="sk-bangumi" data-dayofweek="7">
+      <ul><li>
+        <span data-src="/images/Bangumi/202610/aaaa.jpg" data-bangumiid="4122"></span>
+        <div class="date-text">2026/09/22 更新</div>
+        <a href="/Home/Bangumi/4122" class="an-text" title="剧场版作品">剧场版作品</a>
+      </li></ul>
+    </div>
+    """
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        assert request.url.path == "/Home/BangumiCoverFlowByDayOfWeek"
+        assert request.url.params["year"] == "2026"
+        assert request.url.params["seasonStr"] == "秋"
+        return httpx.Response(200, text=fragment)
+
+    tracker = MikanTracker(
+        _store(tmp_path),
+        lambda title, magnet, target="anime": {"id": "unused"},
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        clock=Clock(now),
+    )
+    first = tracker.browse_season(2026, "秋")
+    assert first["year"] == 2026
+    assert first["season"] == "秋"
+    assert first["label"] == "2026 秋季番组"
+    assert first["days"]["2"][0]["title"] == "天是红河岸"
+    assert first["days"]["2"][0]["poster"].startswith("https://mikanime.tv/images/Bangumi/")
+    assert first["days"]["2"][0]["image"] == "/api/mikan/image/images/Bangumi/202607/936c616f.jpg"
+    assert first["days"]["2"][0]["url"] == "https://mikanime.tv/Home/Bangumi/4031"
+    assert first["days"]["7"][0]["title"] == "剧场版作品"
+    assert first["days"]["8"] == []
+    second = tracker.browse_season(2026, "秋")
+    assert second == first
+    assert len(calls) == 1
+
+
+def test_mikan_poster_image_proxy_is_validated_and_cached(tmp_path, monkeypatch):
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    client = TestClient(app)
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    calls = []
+
+    def fake_fetch(rel, limit=5 * 1024 * 1024):
+        calls.append(rel)
+        return png
+
+    monkeypatch.setattr(app_mod, "fetch_mikan_image", fake_fetch)
+    first = client.get("/api/mikan/image/images/Bangumi/202607/936c616f.jpg")
+    assert first.status_code == 200
+    assert first.headers["content-type"].startswith("image/png")
+    second = client.get("/api/mikan/image/images/Bangumi/202607/936c616f.jpg")
+    assert second.status_code == 200
+    assert calls == ["images/Bangumi/202607/936c616f.jpg"]
+    assert client.get("/api/mikan/image/images/Bangumi/202607/not-a-poster.jpg").status_code == 404
+
+
+def test_mikan_season_options_include_next_season_and_current():
+    options = _mikan_season_options(datetime(2026, 12, 30, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai")))
+    assert [item["label"] for item in options[:3]] == [
+        "2027 冬季番组",
+        "2026 秋季番组",
+        "2026 夏季番组",
+    ]
+
+
+def test_task_target_is_persisted_and_replaced_on_requeue(tmp_path):
+    store = Store(tmp_path)
+    magnet = "magnet:?xt=urn:btih:" + "ab" * 20
+    first = store.enqueue("Some Show S01E01", magnet, "dl-1", "/", target="tv")
+    assert first["target"] == "tv"
+    store.update_task(first["id"], status="cancelled")
+    second = store.enqueue("Some Show S01E01", magnet, "dl-1", "/", target="anime")
+    assert second["id"] == first["id"]
+    assert second["target"] == "anime"
+    assert store.task(first["id"])["target"] == "anime"
+    third = store.enqueue("Some Show S01E01", magnet, "dl-1", "/", target="movie")
+    assert third["id"] == first["id"]
+    assert third["target"] == "movie"
+    assert store.task(first["id"])["status"] == "queued"
