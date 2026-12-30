@@ -25,6 +25,7 @@
   const mikanPageDialog = $("#mikan-page-dialog");
   const mikanPageFrame = $("#mikan-page-frame");
   const mikanPageTitle = $("#mikan-page-title");
+  const mikanPageOpen = $("#mikan-page-open");
   const downloadDialog = $("#download-dialog");
   const downloadDialogBody = $("#download-dialog-body");
   const modePill = $("#mode-pill");
@@ -1405,6 +1406,8 @@
   }
 
   const featuredGroupLoads = new Map();
+  const featuredDetailCache = new Map();
+  const featuredDetailPending = new Map();
 
   function featuredRequestGroup() {
     return ["movie", "tv", "anime"].includes(state.featuredGroup) ? state.featuredGroup : "movie";
@@ -1534,7 +1537,7 @@
           : statusTone === "blue"
             ? `${baseMeta ? `${baseMeta} · ` : ""}正在nas下载`
             : baseMeta;
-      return {
+      const entry = {
         key: `featured-${category.id}-${raw.id ?? raw.key ?? index}`,
         title,
         searchQuery: raw.search_query || raw.english_title || raw.original_title || title,
@@ -1578,19 +1581,44 @@
         episode: raw.episode || 0,
         airingAt: raw.airing_at || 0,
       };
+      const cachedDetail = featuredDetailCache.get(entry.key);
+      if (cachedDetail) applyFeaturedDetail(entry, cachedDetail);
+      return entry;
     });
+  }
+
+  function applyFeaturedDetail(item, payload) {
+    if (!item || !payload || typeof payload !== "object") return;
+    if (payload.year && !item.year) item.year = payload.year;
+    if (payload.tmdb_rating) item.tmdbRating = payload.tmdb_rating;
+    if (payload.tmdb_votes) item.tmdbVotes = payload.tmdb_votes;
+    if (Array.isArray(payload.directors) && payload.directors.length) item.directors = payload.directors;
+    if (Array.isArray(payload.actors) && payload.actors.length) item.actors = payload.actors;
+    if (Array.isArray(payload.genres) && payload.genres.length) item.genreLabels = payload.genres;
+    if (payload.region && !item.country) item.country = payload.region;
+    if (payload.duration_minutes && !item.durationMinutes) item.durationMinutes = payload.duration_minutes;
+    if (payload.episodes_total && !item.episodesTotal) item.episodesTotal = payload.episodes_total;
+    if (payload.overview && !item.overview) item.overview = payload.overview;
+    if (payload.tmdb_url) item.tmdbUrl = payload.tmdb_url;
   }
 
   function featuredFactsText(item) {
     if (!item) return "";
     const parts = [];
     if (item.year) parts.push(String(item.year));
-    if (item.formatLabel) parts.push(item.formatLabel);
-    if (item.statusLabel && item.formatLabel !== "电影") parts.push(item.statusLabel);
-    if (item.episodesTotal) parts.push(`${item.episodesTotal} 集`);
-    if (item.durationMinutes) parts.push(`${item.durationMinutes} 分钟`);
     if (item.genreLabels?.length) parts.push(item.genreLabels.slice(0, 3).join(" / "));
-    if (item.studio) parts.push(item.studio);
+    if (item.tmdbRating) {
+      const votes = item.tmdbVotes ? `（${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分）` : "";
+      parts.push(`TMDB ${Number(item.tmdbRating).toFixed(1)}${votes}`);
+    }
+    if (item.directors?.length) parts.push(`导演 ${item.directors.slice(0, 3).join(" / ")}`);
+    if (item.actors?.length) parts.push(`主演 ${item.actors.slice(0, 6).join(" / ")}`);
+    if (!parts.length) {
+      if (item.formatLabel) parts.push(item.formatLabel);
+      if (item.statusLabel && item.formatLabel !== "电影") parts.push(item.statusLabel);
+      if (item.episodesTotal) parts.push(`${item.episodesTotal} 集`);
+      if (item.studio) parts.push(item.studio);
+    }
     return parts.join(" · ");
   }
 
@@ -1637,16 +1665,15 @@
     if (item.statusTone === "ok") chips.push("已入库迅雷");
     else if (item.statusTone === "blue") chips.push("正在入库迅雷");
     const summaryParts = [];
-    if (item.year) summaryParts.push(String(item.year));
-    if (item.genreLabels?.length) summaryParts.push(item.genreLabels.join(" / "));
+    if (item.year) summaryParts.push(`<span class="fd-summary-item fd-summary-year">${esc(item.year)}</span>`);
+    if (item.genreLabels?.length) summaryParts.push(`<span class="fd-summary-item fd-summary-genre">${esc(item.genreLabels.join(" / "))}</span>`);
     if (item.tmdbRating) {
-      const votes = item.tmdbVotes ? `（${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分）` : "";
-      summaryParts.push(`TMDB ${Number(item.tmdbRating).toFixed(1)}${votes}`);
+      const votes = item.tmdbVotes ? `<small>${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分</small>` : "";
+      summaryParts.push(`<span class="fd-summary-item fd-summary-rating"><em>TMDB</em><b>★ ${Number(item.tmdbRating).toFixed(1)}</b>${votes}</span>`);
     }
-    if (item.directors?.length) summaryParts.push(`导演 ${item.directors.slice(0, 3).join(" / ")}`);
-    if (item.actors?.length) summaryParts.push(`主演 ${item.actors.slice(0, 6).join(" / ")}`);
-    if (item.durationMinutes) summaryParts.push(`${item.durationMinutes} 分钟`);
-    const summary = summaryParts.join(" · ");
+    if (item.directors?.length) summaryParts.push(`<span class="fd-summary-item"><em>导演</em>${esc(item.directors.slice(0, 3).join(" / "))}</span>`);
+    if (item.actors?.length) summaryParts.push(`<span class="fd-summary-item fd-summary-cast"><em>主演</em>${esc(item.actors.slice(0, 6).join(" / "))}</span>`);
+    if (item.durationMinutes) summaryParts.push(`<span class="fd-summary-item fd-summary-duration">${esc(item.durationMinutes)} 分钟</span>`);
     const localizerNames = (item.localizationSources || []).map((source) =>
       source === "douban" ? "豆瓣" : source === "mikan" ? "Mikan" : source === "tmdb" ? "TMDB" : source
     );
@@ -1705,7 +1732,7 @@
           }
         </div>
       </div>
-      ${summary ? `<p class="featured-detail-summary">${esc(summary)}</p>` : ""}
+      ${summaryParts.length ? `<div class="featured-detail-summary">${summaryParts.join("")}</div>` : ""}
       <section class="featured-detail-synopsis">
         <h3>剧情简介</h3>
         <p>${esc(overview)}</p>
@@ -1739,8 +1766,10 @@
     if (featuredDialog?.open) featuredDialog.close();
   }
 
-  async function enrichFeaturedDetail(item, seq) {
-    const payload = await api("/api/cue/featured/detail", {
+  async function fetchFeaturedDetailPayload(item) {
+    if (featuredDetailCache.has(item.key)) return featuredDetailCache.get(item.key);
+    if (featuredDetailPending.has(item.key)) return featuredDetailPending.get(item.key);
+    const request = api("/api/cue/featured/detail", {
       method: "POST",
       body: {
         title: item.title || "",
@@ -1752,21 +1781,39 @@
         format: item.format || "",
         search_titles: [item.title, item.originalTitle, item.searchQuery].filter(Boolean),
       },
-    });
-    if (!payload || typeof payload !== "object" || !Object.keys(payload).length) return;
+    })
+      .then((payload) => {
+        const value = payload && typeof payload === "object" ? payload : {};
+        featuredDetailCache.set(item.key, value);
+        return value;
+      })
+      .finally(() => featuredDetailPending.delete(item.key));
+    featuredDetailPending.set(item.key, request);
+    return request;
+  }
+
+  async function enrichFeaturedDetail(item, seq) {
+    const payload = await fetchFeaturedDetailPayload(item);
+    if (!payload || !Object.keys(payload).length) return;
     if (seq !== state.featuredDetailSeq || !featuredDialog?.open) return;
-    if (payload.year && !item.year) item.year = payload.year;
-    if (payload.tmdb_rating) item.tmdbRating = payload.tmdb_rating;
-    if (payload.tmdb_votes) item.tmdbVotes = payload.tmdb_votes;
-    if (Array.isArray(payload.directors) && payload.directors.length) item.directors = payload.directors;
-    if (Array.isArray(payload.actors) && payload.actors.length) item.actors = payload.actors;
-    if (Array.isArray(payload.genres) && payload.genres.length) item.genreLabels = payload.genres;
-    if (payload.region && !item.country) item.country = payload.region;
-    if (payload.duration_minutes && !item.durationMinutes) item.durationMinutes = payload.duration_minutes;
-    if (payload.episodes_total && !item.episodesTotal) item.episodesTotal = payload.episodes_total;
-    if (payload.overview && !item.overview) item.overview = payload.overview;
-    if (payload.tmdb_url) item.tmdbUrl = payload.tmdb_url;
+    applyFeaturedDetail(item, payload);
     featuredDialogBody.innerHTML = featuredDetailHtml(item);
+  }
+
+  function scheduleFeaturedDetailFetch(item) {
+    if (!item || !state.data?.tmdb?.configured || !["simkl", "anilist"].includes(item.source)) return;
+    if (featuredDetailCache.has(item.key) || featuredDetailPending.has(item.key)) return;
+    if (item.tmdbRating && item.directors?.length && item.actors?.length) return;
+    fetchFeaturedDetailPayload(item)
+      .then((payload) => {
+        if (!payload || !Object.keys(payload).length) return;
+        applyFeaturedDetail(item, payload);
+        if (featuredDialog?.open && currentFeaturedCenterItem()?.key === item.key) {
+          featuredDialogBody.innerHTML = featuredDetailHtml(item);
+        }
+        refreshLiveSurfaces();
+      })
+      .catch(() => {});
   }
 
   function renderPlaylistDialog() {
@@ -2894,6 +2941,7 @@
       if (factsEl) {
         factsEl.textContent = featuredFactsText(centerItem);
       }
+      scheduleFeaturedDetailFetch(centerItem);
       if (keyOrIdxChanged) {
         applyAmbientForItem(centerItem, centerEntry?.img, firstInit);
       }
@@ -3342,6 +3390,10 @@
       return;
     }
     if (mikanPageTitle) mikanPageTitle.textContent = String(title || "Mikan 番剧");
+    if (mikanPageOpen) {
+      mikanPageOpen.href = `https://mikanime.tv/Home/Bangumi/${encodeURIComponent(id)}`;
+      mikanPageOpen.hidden = false;
+    }
     mikanPageFrame.src = `/api/mikan/page/${encodeURIComponent(id)}`;
     if (!mikanPageDialog.open) mikanPageDialog.showModal();
   }
@@ -3349,6 +3401,7 @@
   function closeMikanPreview() {
     if (mikanPageDialog?.open) mikanPageDialog.close();
     if (mikanPageFrame) mikanPageFrame.src = "about:blank";
+    if (mikanPageOpen) mikanPageOpen.hidden = true;
   }
 
   async function loadMikanBrowse({ year = null, season = "", force = false } = {}) {
@@ -3538,8 +3591,8 @@
                     <div class="featured-stage-col">
                       ${stageMarkup}
                       <div class="featured-synopsis-wrap">
-                        <p class="featured-synopsis" id="featured-synopsis"></p>
                         <p class="featured-facts" id="featured-facts"></p>
+                        <p class="featured-synopsis" id="featured-synopsis"></p>
                         <button type="button" class="featured-detail-link" data-action="open-featured-detail">展开简介与更多资料 ›</button>
                       </div>
                     </div>
@@ -7424,6 +7477,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     });
     mikanPageDialog.addEventListener("close", () => {
       if (mikanPageFrame) mikanPageFrame.src = "about:blank";
+      if (mikanPageOpen) mikanPageOpen.hidden = true;
     });
   }
 

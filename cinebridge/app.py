@@ -859,9 +859,14 @@ def create_app(
         if req_p.startswith("/api/mikan/page/"):
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
             response.headers["Content-Security-Policy"] = (
-                "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline' https://mikanime.tv; "
-                "img-src 'self' data: https://mikanime.tv; font-src https://mikanime.tv; "
-                "frame-ancestors 'self'; base-uri https://mikanime.tv; form-action 'none'"
+                "default-src 'none'; script-src 'unsafe-inline' https://mikanime.tv https://*.mikanime.tv; "
+                "style-src 'unsafe-inline' https://mikanime.tv https://*.mikanime.tv; "
+                "img-src 'self' data: https://mikanime.tv https://*.mikanime.tv; "
+                "font-src https://mikanime.tv https://*.mikanime.tv data:; "
+                "connect-src https://mikanime.tv https://*.mikanime.tv; "
+                "media-src https://mikanime.tv https://*.mikanime.tv; "
+                "frame-src https://mikanime.tv https://*.mikanime.tv; "
+                "frame-ancestors 'self'; base-uri https://mikanime.tv; form-action https://mikanime.tv"
             )
         else:
             response.headers["X-Frame-Options"] = "DENY"

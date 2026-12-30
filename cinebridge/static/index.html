@@ -7,7 +7,7 @@
     <title>X_Cue · 想看电影？X_Cue 一下就好</title>
     <meta name="application-name" content="X_Cue" />
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/style.css?v=0.8.1" />
+    <link rel="stylesheet" href="/static/style.css?v=0.8.2" />
   </head>
   <body>
     <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
@@ -157,11 +157,14 @@
 
     <dialog id="mikan-page-dialog" class="mikan-page-dialog" aria-labelledby="mikan-page-title">
       <div class="dialog-head">
-        <div class="dialog-title" id="mikan-page-title">Mikan 番剧</div>
+        <div class="mikan-page-head-left">
+          <div class="dialog-title" id="mikan-page-title">Mikan 番剧</div>
+          <a id="mikan-page-open" class="ghost btn-sm mikan-page-open" target="_blank" rel="noopener noreferrer" hidden>新标签页打开 ↗</a>
+        </div>
         <button type="button" class="icon-close" data-action="close-mikan-preview" aria-label="关闭">×</button>
       </div>
       <div class="mikan-page-frame-wrap">
-        <iframe id="mikan-page-frame" class="mikan-page-frame" title="Mikan 番剧详情" loading="lazy"></iframe>
+        <iframe id="mikan-page-frame" class="mikan-page-frame" title="Mikan 番剧详情" loading="lazy" sandbox="allow-scripts allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe>
       </div>
     </dialog>
 
@@ -172,6 +175,6 @@
     </div>
 
     <div id="announcer" class="sr-only" aria-live="polite"></div>
-    <script src="/static/app.js?v=0.8.1" defer></script>
+    <script src="/static/app.js?v=0.8.2" defer></script>
   </body>
 </html>

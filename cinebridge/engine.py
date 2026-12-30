@@ -125,6 +125,10 @@ class Engine:
         compact_q = re.sub(r"([\u4e00-\u9fff])\s+(\d+)\b", r"\1\2", q_clean)
         query_variants = [compact_q, q_clean] if compact_q != q_clean else [q_clean]
         seen_variants = {value.casefold() for value in query_variants}
+        no_colon_q = re.sub(r"[:：]", "", q_clean).strip()
+        if no_colon_q and no_colon_q.casefold() not in seen_variants:
+            query_variants.append(no_colon_q)
+            seen_variants.add(no_colon_q.casefold())
         for value in alt_clean:
             if value.casefold() not in seen_variants:
                 query_variants.append(value)

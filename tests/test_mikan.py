@@ -607,9 +607,9 @@ def test_task_target_is_persisted_and_replaced_on_requeue(tmp_path):
     assert store.task(first["id"])["status"] == "queued"
 
 
-def test_mikan_embed_removes_header_ads_and_scripts():
+def test_mikan_embed_keeps_original_css_js_and_removes_header_ads():
     raw = """
-    <html><body>
+    <html><head><link rel="stylesheet" href="/css/mikan.min.css"/></head><body>
       <div id="sk-header">站点导航</div>
       <div id="sk-container" class="container hidden-sm">
         <h1>Candy Caries</h1>
@@ -625,7 +625,8 @@ def test_mikan_embed_removes_header_ads_and_scripts():
     assert "Candy Caries" in rendered
     assert "站点导航" not in rendered
     assert "页脚" not in rendered
-    assert "alert(" not in rendered
+    assert "alert(" in rendered
+    assert "mikan.min.css" in rendered
     assert "tmall.com" not in rendered
     assert "SSWJ/ad.jpg" not in rendered
     assert "订阅设置" not in rendered
