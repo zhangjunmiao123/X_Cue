@@ -457,7 +457,7 @@ class DailyFeaturedSource:
     cache_key = ""
     # Bump when the per-item payload shape changes so today's cached payload is
     # replaced instead of being served without the new fields.
-    CACHE_VERSION = 2
+    CACHE_VERSION = 3
     RETRY_DELAY = 15 * 60
 
     def __init__(self, store, client_factory=None, clock=None):
