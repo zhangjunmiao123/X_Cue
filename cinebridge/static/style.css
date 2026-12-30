@@ -2512,7 +2512,7 @@ dialog > #toast {
 .featured-synopsis-wrap {
   --synopsis-lines: 4;
   width: min(860px, 94%);
-  height: 142px;
+  height: 132px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2600,15 +2600,15 @@ dialog > #toast {
 
 .featured-facts-divider {
   flex: none;
-  width: min(620px, 78%);
-  height: 2px;
-  margin: 14px 0 4px;
+  width: min(360px, 46%);
+  height: 1px;
+  margin: 4px 0 1px;
   border-radius: 999px;
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(255, 255, 255, 0.18) 18%,
-    rgba(255, 255, 255, 0.18) 82%,
+    rgba(255, 255, 255, 0.12) 18%,
+    rgba(255, 255, 255, 0.12) 82%,
     transparent
   );
 }
@@ -4292,14 +4292,14 @@ dialog > #toast {
 @media (min-height: 1000px) and (min-width: 641px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 5;
-    height: 162px;
+    height: 152px;
   }
 }
 
 @media (max-height: 800px) and (min-width: 981px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 3;
-    height: 124px;
+    height: 114px;
   }
 
   .featured-synopsis {
