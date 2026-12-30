@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
+from bs4 import BeautifulSoup
 
 from . import __version__
 
@@ -61,6 +62,10 @@ ANILIST_IMAGE_PATH_RE = re.compile(
     r"^(?:cover/(?:large|medium|small)/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)|"
     r"banner/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp))$"
 )
+DOUBAN_IMAGE_PATH_RE = re.compile(
+    r"^view/photo/[a-z0-9_]+/public/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$",
+    re.I,
+)
 SIMKL_IMAGE_TOKEN_RE = re.compile(r"^\d{1,8}/[A-Za-z0-9_-]{1,80}$")
 
 FEATURED_GROUP_ORDER = ("movie", "tv", "anime")
@@ -88,6 +93,25 @@ FEATURED_GROUPS = (
         "default_category": "anime_trending",
         "target": "anime",
         "theme": "anime",
+    },
+    {
+        "id": "douban",
+        "name": "豆瓣推荐",
+        "source": "douban",
+        "default_category": "douban_nowplaying",
+        "target": "",
+        "theme": "douban",
+        "fixed_count": 6,
+    },
+    {
+        "id": "douban_annual",
+        "name": "2026年度豆瓣电影榜单",
+        "lines": ["2026年度", "豆瓣电影榜单"],
+        "source": "douban",
+        "default_category": "douban_annual_chinese",
+        "target": "",
+        "theme": "douban-annual",
+        "fixed_count": 3,
     },
     {
         "id": "mikan",
@@ -160,6 +184,66 @@ ANILIST_GENRES = (
     "Ecchi",
 )
 
+DOUBAN_GENRES = (
+    ("剧情", "drama"),
+    ("喜剧", "comedy"),
+    ("动作", "action"),
+    ("爱情", "romance"),
+    ("科幻", "sci_fi"),
+    ("动画", "animation"),
+    ("悬疑", "mystery"),
+    ("惊悚", "thriller"),
+    ("恐怖", "horror"),
+    ("纪录片", "documentary"),
+    ("短片", "short"),
+    ("情色", "erotic"),
+    ("音乐", "music"),
+    ("歌舞", "musical"),
+    ("家庭", "family"),
+    ("儿童", "children"),
+    ("传记", "biography"),
+    ("历史", "history"),
+    ("战争", "war"),
+    ("犯罪", "crime"),
+    ("西部", "western"),
+    ("奇幻", "fantasy"),
+    ("冒险", "adventure"),
+    ("灾难", "disaster"),
+    ("武侠", "wuxia"),
+    ("古装", "costume"),
+    ("运动", "sports"),
+    ("黑色电影", "film_noir"),
+)
+
+DOUBAN_FIXED_CATEGORIES = (
+    ("douban_nowplaying", "正在热映", "nowplaying"),
+    ("douban_movie_hot", "热门电影", "new_movie"),
+    ("douban_movie_top", "豆瓣高分", "new_movie_top"),
+    ("douban_movie_hidden", "冷门佳片", "new_movie_hidden"),
+    ("douban_tv_hot", "热门剧集", "new_tv"),
+    ("douban_variety_hot", "热门综艺", "search_tv_variety"),
+)
+
+DOUBAN_ANNUAL_COLLECTIONS = (
+    ("19394", "评分最高华语电影", "douban_annual_chinese"),
+    ("19395", "评分最高外语电影", "douban_annual_foreign"),
+    ("19396", "冷门佳片", "douban_annual_hidden"),
+    ("19398", "评分最高韩国电影", "douban_annual_korea"),
+    ("19397", "评分最高日本电影", "douban_annual_japan"),
+    ("19399", "评分最高喜剧片", "douban_annual_comedy"),
+    ("19400", "评分最高爱情片", "douban_annual_romance"),
+    ("19401", "评分最高恐怖片", "douban_annual_horror"),
+    ("19402", "评分最高动画片", "douban_annual_animation"),
+    ("19403", "评分最高纪录片", "douban_annual_documentary"),
+    ("19404", "上映10周年电影", "douban_annual_10th"),
+    ("19405", "上映20周年电影", "douban_annual_20th"),
+    ("19406", "上映30周年电影", "douban_annual_30th"),
+    ("19407", "上映40周年电影", "douban_annual_40th"),
+    ("19408", "上映50周年电影", "douban_annual_50th"),
+    ("19409", "2027最值得期待华语电影", "douban_annual_next_chinese"),
+    ("19410", "2027最值得期待外语电影", "douban_annual_next_foreign"),
+)
+
 
 def _genre_slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(value or "").casefold()).strip("_") or "genre"
@@ -182,6 +266,9 @@ FEATURED_CATEGORY_ORDER = (
     "anime_season",
     "anime_top",
     *(_genre_category_id("anime", name) for name in ANILIST_GENRES),
+    *(category_id for category_id, _, _ in DOUBAN_FIXED_CATEGORIES),
+    *(_genre_category_id("douban", slug) for _, slug in DOUBAN_GENRES),
+    *(category_id for _, _, category_id in DOUBAN_ANNUAL_COLLECTIONS),
 )
 
 
@@ -535,6 +622,20 @@ def valid_simkl_image_token(token: str) -> bool:
     return bool(SIMKL_IMAGE_TOKEN_RE.fullmatch(str(token or "")))
 
 
+def douban_image_rel(url) -> str:
+    if not url:
+        return ""
+    parsed = urlsplit(str(url))
+    if parsed.scheme not in ("http", "https") or not (parsed.hostname or "").lower().endswith("doubanio.com"):
+        return ""
+    rel = parsed.path.lstrip("/")
+    return rel if DOUBAN_IMAGE_PATH_RE.fullmatch(rel) else ""
+
+
+def valid_douban_image_rel(rel: str) -> bool:
+    return bool(DOUBAN_IMAGE_PATH_RE.fullmatch(str(rel or "")))
+
+
 def _simkl_image_url(kind: str, token: str) -> str:
     if kind not in ("poster", "fanart") or not valid_simkl_image_token(token):
         raise ValueError("Simkl 图片地址不受信任")
@@ -552,11 +653,32 @@ def fetch_simkl_image(kind: str, token: str, limit: int = 8 * 1024 * 1024) -> by
     return _fetch_fixed_image(_simkl_image_url(kind, token), limit)
 
 
-def _fetch_fixed_image(url: str, limit: int) -> bytes:
+def fetch_douban_image(rel: str, limit: int = 8 * 1024 * 1024) -> bytes:
+    if not valid_douban_image_rel(rel):
+        raise FeaturedError("豆瓣图片地址不受信任")
+    for host in ("img9.doubanio.com", "img3.doubanio.com", "img1.doubanio.com", "img2.doubanio.com"):
+        try:
+            return _fetch_fixed_image(
+                f"https://{host}/{rel}",
+                limit,
+                headers={
+                    "User-Agent": DESKTOP_BROWSER_UA,
+                    "Referer": "https://movie.douban.com/",
+                },
+            )
+        except Exception:
+            continue
+    raise FeaturedError("豆瓣图片暂时无法获取")
+
+
+def _fetch_fixed_image(url: str, limit: int, headers: dict | None = None) -> bytes:
+    request_headers = {"User-Agent": USER_AGENT, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"}
+    if headers:
+        request_headers.update(headers)
     with httpx.Client(
         timeout=httpx.Timeout(15.0, connect=8.0),
         follow_redirects=False,
-        headers={"User-Agent": USER_AGENT, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"},
+        headers=request_headers,
     ) as client:
         response = client.get(url)
         response.raise_for_status()
@@ -1228,6 +1350,338 @@ def _simkl_rating(row: dict) -> tuple[float | None, int]:
     except (TypeError, ValueError):
         vote_count = 0
     return rating, vote_count
+
+
+class DoubanFeatured(DailyFeaturedSource):
+    """Daily Douban charts, genre rankings and the 2026 annual movie lists."""
+
+    source_id = "douban"
+    display_name = "豆瓣"
+    cache_key = "featured_douban_cache_v1"
+    CACHE_VERSION = 1
+    NEW_SEARCH_URL = "https://movie.douban.com/j/new_search_subjects"
+    SEARCH_URL = "https://movie.douban.com/j/search_subjects"
+    NOWPLAYING_URL = "https://movie.douban.com/cinema/nowplaying/"
+    COLLECTION_ITEMS_URL = "https://m.douban.com/rexxar/api/v2/subject_collection/{collection_id}/items"
+
+    def _new_client(self):
+        return httpx.Client(
+            timeout=httpx.Timeout(20.0, connect=8.0),
+            follow_redirects=True,
+            headers={
+                "User-Agent": DESKTOP_BROWSER_UA,
+                "Accept": "text/html,application/json;q=0.9,*/*;q=0.8",
+                "Accept-Language": "zh-CN,zh;q=0.9",
+                "Referer": "https://movie.douban.com/",
+            },
+        )
+
+    def _make_category(self, category_id, name, group, subtitle, board_title, eyebrow, items):
+        return {
+            "id": category_id,
+            "name": name,
+            "group": group,
+            "kind": "ranking",
+            "subtitle": subtitle,
+            "board_title": _board_title_with_count(board_title, len(items)),
+            "eyebrow": eyebrow,
+            "source": self.source_id,
+            "items": items,
+        }
+
+    def _item(
+        self,
+        *,
+        subject_id,
+        title,
+        rank,
+        kind="movie",
+        format_label="电影",
+        rating=None,
+        votes=0,
+        cover="",
+        year=None,
+        genres=None,
+        directors=None,
+        actors=None,
+        region="",
+        overview="",
+        duration=None,
+        site_url="",
+        episodes_total=None,
+    ):
+        try:
+            rating_value = round(float(rating), 1) if rating not in (None, "") else None
+        except (TypeError, ValueError):
+            rating_value = None
+        if rating_value is not None and rating_value <= 0:
+            rating_value = None
+        try:
+            vote_count = int(votes or 0)
+        except (TypeError, ValueError):
+            vote_count = 0
+        genre_list = [str(value).strip() for value in (genres or []) if str(value).strip()]
+        director_list = [str(value).strip() for value in (directors or []) if str(value).strip()]
+        actor_list = [str(value).strip() for value in (actors or []) if str(value).strip()]
+        poster_rel = douban_image_rel(cover)
+        subject = str(subject_id or title or "").strip()
+        return {
+            "id": subject,
+            "title": title,
+            "original_title": title,
+            "english_title": title,
+            "native_title": "",
+            "search_titles": [title],
+            "search_query": title,
+            "year": _year_from_value(year),
+            "format": kind,
+            "format_label": format_label,
+            "rating": rating_value,
+            "votes": vote_count or None,
+            "genres": genre_list,
+            "genre_labels": _genre_labels(genre_list),
+            "overview": _clean_text(overview, limit=1600),
+            "overview_lang": "zh",
+            "poster": f"/api/featured/image/douban/{poster_rel}" if poster_rel else "",
+            "banner": "",
+            "rank": rank,
+            "episode": 0,
+            "episodes_total": int(episodes_total or 0) or None,
+            "duration_minutes": _minutes_value(duration),
+            "status": "",
+            "status_label": "",
+            "source_material": "",
+            "source_material_label": "",
+            "studio": "",
+            "country": region,
+            "directors": director_list,
+            "actors": actor_list,
+            "popularity": None,
+            "favourites": None,
+            "airing_at": 0,
+            "runtime": str(duration or ""),
+            "source": self.source_id,
+            "site_url": site_url or f"https://movie.douban.com/subject/{subject}/",
+        }
+
+    def _item_from_search(self, row, rank, *, kind="movie", format_label="电影", genre=""):
+        episodes_match = re.search(r"(\d+)\s*集", str(row.get("episodes_info") or ""))
+        return self._item(
+            subject_id=row.get("id"),
+            title=str(row.get("title") or "").strip(),
+            rank=rank,
+            kind=kind,
+            format_label=format_label,
+            rating=row.get("rate") or row.get("rating"),
+            votes=row.get("votes") or row.get("vote_count") or 0,
+            cover=row.get("cover") or row.get("cover_url") or "",
+            year=row.get("year"),
+            genres=[genre] if genre else [],
+            directors=row.get("directors") or [],
+            actors=row.get("casts") or [],
+            episodes_total=int(episodes_match.group(1)) if episodes_match else None,
+            site_url=str(row.get("url") or ""),
+        )
+
+    def _item_from_nowplaying(self, card, rank):
+        attrs = card.attrs
+        image = card.select_one("img[src]")
+        director_text = str(attrs.get("data-director") or "")
+        actors_text = str(attrs.get("data-actors") or "")
+        return self._item(
+            subject_id=attrs.get("data-subject") or card.get("id"),
+            title=str(attrs.get("data-title") or "").strip(),
+            rank=rank,
+            rating=attrs.get("data-score"),
+            votes=attrs.get("data-votecount"),
+            cover=image.get("src") if image else "",
+            year=attrs.get("data-release"),
+            directors=re.split(r"\s+", director_text) if director_text else [],
+            actors=[value.strip() for value in actors_text.split("/") if value.strip()],
+            region=str(attrs.get("data-region") or ""),
+            duration=attrs.get("data-duration"),
+        )
+
+    def _item_from_annual(self, row, rank):
+        rating = row.get("rating") or {}
+        subtitle_parts = [
+            value.strip() for value in str(row.get("card_subtitle") or "").split("/") if value.strip()
+        ]
+        year = subtitle_parts[0] if len(subtitle_parts) > 0 else None
+        region = subtitle_parts[1] if len(subtitle_parts) > 1 else ""
+        genres = re.split(r"\s+", subtitle_parts[2]) if len(subtitle_parts) > 2 else []
+        directors = re.split(r"\s*/\s*|\s+", subtitle_parts[3]) if len(subtitle_parts) > 3 else []
+        actors = re.split(r"\s*/\s*", subtitle_parts[4]) if len(subtitle_parts) > 4 else []
+        return self._item(
+            subject_id=row.get("id"),
+            title=str(row.get("title") or "").strip(),
+            rank=rank,
+            rating=rating.get("value") if isinstance(rating, dict) else None,
+            votes=rating.get("count") if isinstance(rating, dict) else 0,
+            cover=row.get("cover_url") or row.get("cover") or "",
+            year=year,
+            genres=genres,
+            directors=directors,
+            actors=actors,
+            region=region,
+            overview=row.get("description") or "",
+            site_url=str(row.get("url") or ""),
+        )
+
+    def _fetch_new_search(self, client, tags, limit):
+        response = client.get(
+            self.NEW_SEARCH_URL,
+            params={"sort": "U", "range": "0,10", "tags": tags, "start": 0, "limit": limit},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        return rows if isinstance(rows, list) else []
+
+    def _fetch_search(self, client, kind, tag, limit):
+        response = client.get(
+            self.SEARCH_URL,
+            params={"type": kind, "tag": tag, "page_limit": limit, "page_start": 0},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = payload.get("subjects") if isinstance(payload, dict) else None
+        return rows if isinstance(rows, list) else []
+
+    def _fetch_annual_categories(self, client):
+        categories = []
+        try:
+            client.get("https://m.douban.com/subject_collection/19394")
+        except Exception:
+            return categories
+        for collection_id, name, category_id in DOUBAN_ANNUAL_COLLECTIONS:
+            try:
+                response = client.get(
+                    self.COLLECTION_ITEMS_URL.format(collection_id=collection_id),
+                    params={
+                        "for_mobile": 1,
+                        "start": 0,
+                        "count": 20,
+                        "ck": client.cookies.get("ck") or "",
+                    },
+                    headers={"Referer": f"https://m.douban.com/subject_collection/{collection_id}"},
+                )
+                response.raise_for_status()
+                payload = response.json()
+                rows = payload.get("subject_collection_items") if isinstance(payload, dict) else None
+                items = [
+                    self._item_from_annual(row, index + 1)
+                    for index, row in enumerate(rows or [])
+                    if isinstance(row, dict) and str(row.get("title") or "").strip()
+                ]
+            except Exception:
+                items = []
+            if items:
+                categories.append(
+                    self._make_category(
+                        category_id,
+                        name,
+                        "douban_annual",
+                        "豆瓣2026年度电影榜单",
+                        f"豆瓣2026{name} TOP 10",
+                        "DOUBAN 2026",
+                        items,
+                    )
+                )
+        return categories
+
+    def _fetch_categories(self, client, now: datetime):
+        categories = []
+        try:
+            response = client.get(self.NOWPLAYING_URL)
+            response.raise_for_status()
+            soup = BeautifulSoup(response.text, "html.parser")
+            items = [
+                self._item_from_nowplaying(card, index + 1)
+                for index, card in enumerate(soup.select("#nowplaying .list-item"))
+                if str(card.attrs.get("data-title") or "").strip()
+            ]
+            if items:
+                categories.append(
+                    self._make_category(
+                        "douban_nowplaying",
+                        "正在热映",
+                        "douban",
+                        "豆瓣实时在映影片",
+                        "豆瓣正在热映 TOP 100",
+                        "DOUBAN NOW PLAYING",
+                        items,
+                    )
+                )
+        except Exception:
+            pass
+
+        for category_id, name, mode in DOUBAN_FIXED_CATEGORIES:
+            if mode == "nowplaying":
+                continue
+            try:
+                if mode == "new_movie":
+                    rows = self._fetch_new_search(client, "电影", 100)
+                    kind, format_label, board, eyebrow = "movie", "电影", "豆瓣热门电影 TOP 100", "DOUBAN DAILY"
+                elif mode == "new_movie_top":
+                    rows = self._fetch_new_search(client, "电影,豆瓣高分", 100)
+                    kind, format_label, board, eyebrow = "movie", "电影", "豆瓣高分电影 TOP 100", "DOUBAN DAILY"
+                elif mode == "new_movie_hidden":
+                    rows = self._fetch_new_search(client, "电影,冷门佳片", 100)
+                    kind, format_label, board, eyebrow = "movie", "电影", "豆瓣冷门佳片 TOP 100", "DOUBAN DAILY"
+                elif mode == "new_tv":
+                    rows = self._fetch_new_search(client, "电视剧", 100)
+                    kind, format_label, board, eyebrow = "tv", "剧集", "豆瓣热门剧集 TOP 100", "DOUBAN DAILY"
+                elif mode == "search_tv_variety":
+                    rows = self._fetch_search(client, "tv", "综艺", 100)
+                    kind, format_label, board, eyebrow = "tv", "综艺", "豆瓣热门综艺 TOP 100", "DOUBAN DAILY"
+                else:
+                    continue
+                items = [
+                    self._item_from_search(row, index + 1, kind=kind, format_label=format_label)
+                    for index, row in enumerate(rows)
+                    if isinstance(row, dict) and str(row.get("title") or "").strip()
+                ]
+            except Exception:
+                items = []
+            if items:
+                categories.append(
+                    self._make_category(
+                        category_id,
+                        name,
+                        "douban",
+                        "豆瓣每日榜单",
+                        board,
+                        eyebrow,
+                        items,
+                    )
+                )
+
+        for tag, slug in DOUBAN_GENRES:
+            try:
+                rows = self._fetch_search(client, "movie", tag, 50)
+                items = [
+                    self._item_from_search(row, index + 1, kind="movie", format_label="电影", genre=tag)
+                    for index, row in enumerate(rows)
+                    if isinstance(row, dict) and str(row.get("title") or "").strip()
+                ]
+            except Exception:
+                items = []
+            if items:
+                categories.append(
+                    self._make_category(
+                        _genre_category_id("douban", slug),
+                        tag,
+                        "douban",
+                        "豆瓣分类排行榜",
+                        f"豆瓣{tag} TOP 50",
+                        "DOUBAN GENRE",
+                        items,
+                    )
+                )
+
+        categories.extend(self._fetch_annual_categories(client))
+        return categories
 
 
 class FeaturedLocalizer:
@@ -2394,27 +2848,55 @@ class FeaturedHub:
         clock=None,
         anilist=None,
         simkl=None,
+        douban=None,
         localizer=None,
         auto_enrich=True,
     ):
         self._clock = clock or _now_shanghai
         self.anilist = anilist or AniListFeatured(store, clock=self._clock)
         self.simkl = simkl or SimklFeatured(store, clock=self._clock)
+        self.douban = douban or DoubanFeatured(store, clock=self._clock)
         self.localizer = localizer if localizer is not None else FeaturedLocalizer(store, clock=self._clock)
         self.auto_enrich = bool(auto_enrich)
+        self._douban_refresh_lock = threading.Lock()
+
+    def _refresh_douban_bg(self):
+        if not self._douban_refresh_lock.acquire(blocking=False):
+            return
+        try:
+            with contextlib.suppress(Exception):
+                self.douban.get_payload()
+        finally:
+            self._douban_refresh_lock.release()
 
     def refresh_if_due(self):
         for source in (self.anilist, self.simkl):
             with contextlib.suppress(Exception):
                 source.refresh_if_due()
+        threading.Thread(
+            target=self._refresh_douban_bg,
+            daemon=True,
+            name="x-cue-douban-featured",
+        ).start()
         if self.auto_enrich:
             with contextlib.suppress(Exception):
-                self.get_payload()
+                self.get_payload(include_douban=False)
 
-    def get_payload(self, force: bool = False, group: str | None = None):
+    def get_payload(self, force: bool = False, group: str | None = None, include_douban: bool | None = None):
         anilist = self.anilist.get_payload(force=force)
         simkl = self.simkl.get_payload(force=force)
-        source_categories = list(anilist.get("categories") or []) + list(simkl.get("categories") or [])
+        if include_douban is None:
+            include_douban = group is None or group in ("douban", "douban_annual")
+        douban = (
+            self.douban.get_payload(force=force)
+            if include_douban
+            else {"categories": [], "date": "", "updated_at": 0, "stale": False, "error": ""}
+        )
+        source_categories = (
+            list(anilist.get("categories") or [])
+            + list(simkl.get("categories") or [])
+            + list(douban.get("categories") or [])
+        )
         if self.auto_enrich:
             with contextlib.suppress(Exception):
                 self.localizer.start_background(
@@ -2436,16 +2918,20 @@ class FeaturedHub:
             categories.append(localized)
         order = {name: index for index, name in enumerate(FEATURED_CATEGORY_ORDER)}
         categories.sort(key=lambda category: order.get(category.get("id"), len(order)))
-        errors = [value for value in (anilist.get("error"), simkl.get("error")) if value]
-        dates = [value for value in (anilist.get("date"), simkl.get("date")) if value]
+        errors = [value for value in (anilist.get("error"), simkl.get("error"), douban.get("error")) if value]
+        dates = [value for value in (anilist.get("date"), simkl.get("date"), douban.get("date")) if value]
         payload = {
-            "source": "anilist+simkl",
+            "source": "anilist+simkl+douban",
             "categories": categories,
             "groups": [dict(group) for group in FEATURED_GROUPS],
             "date": max(dates) if dates else "",
             "today": self._clock().date().isoformat(),
-            "updated_at": max(int(anilist.get("updated_at") or 0), int(simkl.get("updated_at") or 0)),
-            "stale": bool(anilist.get("stale") or simkl.get("stale")),
+            "updated_at": max(
+                int(anilist.get("updated_at") or 0),
+                int(simkl.get("updated_at") or 0),
+                int(douban.get("updated_at") or 0),
+            ),
+            "stale": bool(anilist.get("stale") or simkl.get("stale") or douban.get("stale")),
             "error": "；".join(errors),
             "sources": {
                 "anilist": {
@@ -2461,6 +2947,13 @@ class FeaturedHub:
                     "updated_at": simkl.get("updated_at") or 0,
                     "stale": bool(simkl.get("stale")),
                     "error": simkl.get("error") or "",
+                },
+                "douban": {
+                    "name": "豆瓣",
+                    "date": douban.get("date") or "",
+                    "updated_at": douban.get("updated_at") or 0,
+                    "stale": bool(douban.get("stale")),
+                    "error": douban.get("error") or "",
                 },
             },
         }

@@ -443,6 +443,7 @@ def test_hub_applies_cached_zh_metadata_without_starting_a_worker(tmp_path):
                 }
             ],
         ),
+        douban=StaticSource("douban", []),
         auto_enrich=False,
     )
     payload = hub.get_payload()

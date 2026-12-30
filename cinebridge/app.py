@@ -56,8 +56,10 @@ from .core import (
 )
 from .featured import (
     fetch_anilist_image,
+    fetch_douban_image,
     fetch_simkl_image,
     valid_anilist_image_rel,
+    valid_douban_image_rel,
     valid_simkl_image_token,
 )
 from .mikan import fetch_mikan_image, render_mikan_embed, valid_mikan_image_rel
@@ -1514,6 +1516,17 @@ def create_app(
             cache_path,
             f"simkl:{kind}:{token}",
             lambda: fetch_simkl_image(kind, token),
+        )
+
+    @app.get("/api/featured/image/douban/{rel:path}")
+    def featured_douban_image(rel: str):
+        if not valid_douban_image_rel(rel):
+            return JSONResponse({"detail": "图片不存在"}, status_code=404)
+        cache_path = featured_image_dir / "douban" / rel
+        return _featured_image_response(
+            cache_path,
+            f"douban:{rel}",
+            lambda: fetch_douban_image(rel),
         )
 
     @app.get("/api/mikan/image/{rel:path}")

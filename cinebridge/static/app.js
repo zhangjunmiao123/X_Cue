@@ -1406,6 +1406,8 @@
     { id: "movie", name: "电影推荐", source: "simkl", default_category: "movie_trending", target: "movie", theme: "movie" },
     { id: "tv", name: "剧集推荐", source: "simkl", default_category: "tv_trending", target: "tv", theme: "tv" },
     { id: "anime", name: "动画推荐", source: "anilist", default_category: "anime_trending", target: "anime", theme: "anime" },
+    { id: "douban", name: "豆瓣推荐", source: "douban", default_category: "douban_nowplaying", target: "", theme: "douban", fixed_count: 6 },
+    { id: "douban_annual", name: "2026年度豆瓣电影榜单", lines: ["2026年度", "豆瓣电影榜单"], source: "douban", default_category: "douban_annual_chinese", target: "", theme: "douban-annual", fixed_count: 3 },
     { id: "mikan", name: "Mikan追番", source: "mikan", default_category: "", target: "anime", theme: "mikan", kind: "mikan" },
   ];
 
@@ -1466,11 +1468,13 @@
   const featuredDetailPending = new Map();
 
   function featuredRequestGroup() {
-    return ["movie", "tv", "anime"].includes(state.featuredGroup) ? state.featuredGroup : "movie";
+    return ["movie", "tv", "anime", "douban", "douban_annual"].includes(state.featuredGroup)
+      ? state.featuredGroup
+      : "movie";
   }
 
   async function ensureFeaturedGroupLoaded(groupId) {
-    if (!["movie", "tv", "anime"].includes(groupId)) return state.featured;
+    if (!["movie", "tv", "anime", "douban", "douban_annual"].includes(groupId)) return state.featured;
     if ((state.featured?.categories || []).some((category) => category.group === groupId)) return state.featured;
     if (featuredGroupLoads.has(groupId)) return featuredGroupLoads.get(groupId);
     const request = api(`/api/cue/featured?group=${encodeURIComponent(groupId)}`)
@@ -1721,7 +1725,14 @@
   }
 
   function featuredDetailHtml(item) {
-    const sourceName = item.source === "anilist" ? "AniList" : item.source === "simkl" ? "Simkl" : "榜单";
+    const sourceName =
+      item.source === "anilist"
+        ? "AniList"
+        : item.source === "simkl"
+          ? "Simkl"
+          : item.source === "douban"
+            ? "豆瓣"
+            : "榜单";
     const safeUrl = (value) => (/^https:\/\//i.test(String(value || "")) ? String(value) : "");
     const sourceUrl = safeUrl(item.sourceSiteUrl);
     const doubanUrl = safeUrl(item.doubanUrl);
@@ -1834,7 +1845,7 @@
     if (!featuredDialog.open) featuredDialog.showModal();
     featuredDialogBody.scrollTop = 0;
     const seq = ++state.featuredDetailSeq;
-    if (state.data?.tmdb?.configured && (item.source === "simkl" || item.source === "anilist")) {
+    if (state.data?.tmdb?.configured && ["simkl", "anilist", "douban"].includes(item.source)) {
       enrichFeaturedDetail(item, seq).catch(() => {});
     }
   }
@@ -1879,7 +1890,7 @@
   }
 
   function scheduleFeaturedDetailFetch(item) {
-    if (!item || !state.data?.tmdb?.configured || !["simkl", "anilist"].includes(item.source)) return;
+    if (!item || !state.data?.tmdb?.configured || !["simkl", "anilist", "douban"].includes(item.source)) return;
     if (featuredDetailCache.has(item.key) || featuredDetailPending.has(item.key)) return;
     if (item.tmdbRating && item.directors?.length && item.actors?.length) return;
     fetchFeaturedDetailPayload(item)
@@ -3261,14 +3272,21 @@
     const categories = featuredCategories().filter(
       (category) => !group || (category.group || "") === group.id,
     );
-    const fixed = categories.slice(0, 3);
-    const genres = categories.slice(3);
+    const fixedCount = Math.max(1, Number(group?.fixed_count) || 3);
+    const fixed = categories.slice(0, fixedCount);
+    const genres = categories.slice(fixedCount);
     const activeGenre = genres.find((category) => category.id === state.featuredCategory) || null;
     const fixedHtml = fixed
       .map((category, index) => {
         const active = category.id === state.featuredCategory;
         const sourceName =
-          category.source === "simkl" ? "Simkl" : category.source === "anilist" ? "AniList" : "";
+          category.source === "simkl"
+            ? "Simkl"
+            : category.source === "anilist"
+              ? "AniList"
+              : category.source === "douban"
+                ? "豆瓣"
+                : "";
         const sourceTitle = sourceName ? `来源：${sourceName}` : "";
         return `
           <button
@@ -3345,6 +3363,10 @@
     return featuredGroups()
       .map((group) => {
         const isActive = group.id === active?.id;
+        const label =
+          Array.isArray(group.lines) && group.lines.length
+            ? `<span class="featured-main-tab-lines">${group.lines.map((line) => `<span>${esc(line)}</span>`).join("")}</span>`
+            : `<span>${esc(group.name)}</span>`;
         return `
           <button
             type="button"
@@ -3355,7 +3377,7 @@
             data-group="${esc(group.id)}"
           >
             <span class="featured-main-tab-dot" aria-hidden="true"></span>
-            <span>${esc(group.name)}</span>
+            ${label}
           </button>`;
       })
       .join("");
@@ -4184,6 +4206,7 @@
   function renderSearchDrawerHtml(animateRows = false) {
     const res = state.searchResults;
     const headTitle = `“${esc(state.query)}” 的高清片源`;
+    const buerchenUrl = `https://buerchen.top/s/${encodeURIComponent(String(state.query || "").trim())}.html`;
     const backBtnHtml = state.returnToSheet
       ? `<button type="button" class="drawer-back-btn" data-action="back-to-sheet">‹ 返回列表</button>`
       : "";
@@ -4404,6 +4427,9 @@
               .join("")}
           </div>
           ${qualityHint}
+          <div class="search-external-row">
+            <a class="ghost btn-sm buerchen-open" href="${esc(buerchenUrl)}" target="_blank" rel="noopener noreferrer">在不二资源搜索中打开 ↗</a>
+          </div>
           ${bestItem ? `<div class="search-best-line">当前筛选下最佳：<strong>${esc(formatSearchDisplayTitle(bestItem))}</strong></div>` : ""}
         </div>
         ${rows ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>` : emptyHtml}

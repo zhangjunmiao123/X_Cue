@@ -355,6 +355,7 @@ def test_featured_hub_merges_sources_in_display_order(tmp_path):
         clock=Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH)),
         anilist=anilist,
         simkl=simkl,
+        douban=StaticSource("douban", []),
         auto_enrich=False,
     )
     payload = hub.get_payload()
@@ -368,6 +369,8 @@ def test_featured_hub_merges_sources_in_display_order(tmp_path):
         "电影推荐",
         "剧集推荐",
         "动画推荐",
+        "豆瓣推荐",
+        "2026年度豆瓣电影榜单",
         "Mikan追番",
     ]
     assert payload["sources"]["anilist"]["name"] == "AniList"

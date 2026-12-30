@@ -2162,6 +2162,24 @@ dialog > #toast {
   --main-tab-accent: #d8a0ff;
 }
 
+.featured-main-tab-douban {
+  --main-tab-accent: #7fd69a;
+}
+
+.featured-main-tab-douban-annual {
+  --main-tab-accent: #ffd48a;
+}
+
+.featured-main-tab-lines {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  font-size: 10px;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+
 .featured-main-tab-mikan {
   --main-tab-accent: #ffb65c;
 }
@@ -4014,6 +4032,24 @@ dialog > #toast {
 
 .search-seed-loading {
   color: rgba(255, 212, 138, 0.72);
+}
+
+.search-external-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.buerchen-open {
+  text-decoration: none;
+  color: rgba(255, 212, 138, 0.82);
+  border-color: rgba(255, 212, 138, 0.18);
+}
+
+.buerchen-open:hover {
+  color: #ffd48a;
+  border-color: rgba(255, 212, 138, 0.34);
+  background: rgba(255, 212, 138, 0.08);
 }
 
 /* ---------- Mikan 追番抽屉 ---------- */
