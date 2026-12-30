@@ -4396,6 +4396,7 @@
                   `<button type="button" class="filter-chip ${state.filterFeature === value ? "active" : ""}" data-action="filter-feature" data-feature="${value}">${label}</button>`
               )
               .join("")}
+            <a class="ghost btn-sm buerchen-open" href="${esc(buerchenUrl)}" target="_blank" rel="noopener noreferrer">在不二资源搜索中打开 ↗</a>
           </div>
           <div class="search-filter-row">
             <span class="search-filter-label">体积</span>
@@ -4427,9 +4428,6 @@
               .join("")}
           </div>
           ${qualityHint}
-          <div class="search-external-row">
-            <a class="ghost btn-sm buerchen-open" href="${esc(buerchenUrl)}" target="_blank" rel="noopener noreferrer">在不二资源搜索中打开 ↗</a>
-          </div>
           ${bestItem ? `<div class="search-best-line">当前筛选下最佳：<strong>${esc(formatSearchDisplayTitle(bestItem))}</strong></div>` : ""}
         </div>
         ${rows ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>` : emptyHtml}

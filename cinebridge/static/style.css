@@ -2315,6 +2315,7 @@ dialog > #toast {
 
 .featured-fixed-tabs {
   flex: none;
+  margin-left: 100px;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -2392,6 +2393,7 @@ dialog > #toast {
   align-items: center;
   gap: 0;
   margin-left: 0;
+  margin-right: 500px;
   padding: 3px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 18px;
@@ -4034,13 +4036,9 @@ dialog > #toast {
   color: rgba(255, 212, 138, 0.72);
 }
 
-.search-external-row {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 2px;
-}
-
 .buerchen-open {
+  flex: none;
+  margin-left: auto;
   text-decoration: none;
   color: rgba(255, 212, 138, 0.82);
   border-color: rgba(255, 212, 138, 0.18);
@@ -4618,9 +4616,11 @@ dialog > #toast {
 
   .featured-fixed-tabs {
     flex: none;
+    margin-left: 0;
   }
 
   .featured-genre-nav {
     margin-left: 16px;
+    margin-right: 0;
   }
 }
