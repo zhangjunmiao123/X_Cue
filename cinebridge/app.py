@@ -60,7 +60,7 @@ from .featured import (
     valid_anilist_image_rel,
     valid_simkl_image_token,
 )
-from .mikan import fetch_mikan_image, valid_mikan_image_rel
+from .mikan import fetch_mikan_image, render_mikan_embed, valid_mikan_image_rel
 from .engine import DEFAULT_PUBLIC_GATEWAY, DRIVE_KINDS, Engine
 from .xunlei import XunleiDirect
 
@@ -844,11 +844,19 @@ def create_app(
             VIEWER_IP_CTX.reset(ctx_tok)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-        )
         req_p = request.url.path
+        if req_p.startswith("/api/mikan/page/"):
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline' https://mikanime.tv; "
+                "img-src 'self' data: https://mikanime.tv; font-src https://mikanime.tv; "
+                "frame-ancestors 'self'; base-uri https://mikanime.tv; form-action 'none'"
+            )
+        else:
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+            )
         if (
             req_p.startswith("/api/posters/")
             or req_p.startswith("/static/posters/")
@@ -1759,6 +1767,11 @@ def create_app(
     def mikan_bangumi_groups(bangumi_id: str):
         groups = engine.mikan.subgroups(bangumi_id)
         return {"ok": True, "bangumi_id": str(int(bangumi_id)), "groups": groups}
+
+    @app.get("/api/mikan/page/{bangumi_id}")
+    def mikan_page(bangumi_id: str):
+        raw = engine.mikan.page_html(bangumi_id)
+        return HTMLResponse(render_mikan_embed(raw, bangumi_id))
 
     @app.post("/api/mikan/settings")
     def mikan_settings(body: MikanSettingsBody):

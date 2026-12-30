@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
+from bs4 import BeautifulSoup
 
 from . import __version__
 from .core import is_safe_user_error
@@ -606,6 +607,29 @@ class MikanTracker:
             self._subgroup_cache[value] = (now_ts, [dict(group) for group in groups])
         return groups
 
+    def page_html(self, bangumi_id) -> str:
+        value = str(bangumi_id or "").strip()
+        if not value.isdigit() or not (1 <= len(value) <= 9):
+            raise ValueError("Mikan 番剧 ID 格式不正确")
+        value = str(int(value))
+        client = self._client_factory()
+        try:
+            response = client.get(
+                f"{MIKAN_BASE}/Home/Bangumi/{value}",
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "zh-CN,zh;q=0.9",
+                },
+            )
+            response.raise_for_status()
+            return response.text
+        except Exception:
+            raise ValueError("Mikan 番剧页面暂时无法读取，请稍后重试") from None
+        finally:
+            with contextlib.suppress(Exception):
+                client.close()
+
+
     def add_subscription(
         self,
         input_value: str,
@@ -886,3 +910,73 @@ class MikanTracker:
         sub["downloaded"] = sorted(downloaded)
         sub["latest"] = self._latest(items, handled, downloaded)
         return sub
+
+def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
+    """Render a safe, headerless Mikan bangumi page for an in-app dialog iframe."""
+    soup = BeautifulSoup(raw_html or "", "html.parser")
+    container = soup.find(id="sk-container") or soup.find(id="sk-mobile-container")
+    if container is None:
+        raise ValueError("Mikan 番剧页面结构无法识别")
+    for tag in container.find_all(["script", "noscript", "iframe", "form", "button", "input", "select", "textarea"]):
+        tag.decompose()
+    for tag in list(container.find_all(True)):
+        if tag.attrs is None:
+            continue
+        classes = " ".join(tag.get("class") or []).lower()
+        if any(word in classes for word in ("modal", "popover", "dropdown-menu", "mk-switch")):
+            tag.decompose()
+            continue
+        for attr in list(tag.attrs):
+            if attr.lower().startswith("on") or attr.lower() in ("action", "formaction", "srcdoc"):
+                del tag.attrs[attr]
+        if tag.name == "a":
+            href = str(tag.get("href") or "").strip()
+            if href and not href.lower().startswith(("javascript:", "data:")):
+                tag["href"] = href if href.startswith(("http://", "https://")) else MIKAN_BASE + (href if href.startswith("/") else "/" + href)
+                tag["target"] = "_blank"
+                tag["rel"] = "noopener noreferrer"
+            else:
+                tag.attrs.pop("href", None)
+        if tag.name == "img":
+            src = str(tag.get("src") or "") or str(tag.get("data-src") or "")
+            if src.startswith("/"):
+                src = MIKAN_BASE + src
+            if src.startswith(("http://", "https://")):
+                tag["src"] = src
+            tag.attrs.pop("srcset", None)
+    # Mikan serves sponsor slots from third-party marketplaces. Remove the whole
+    # linked block instead of leaving empty white rectangles behind.
+    for link in list(container.find_all("a", href=True)):
+        href = str(link.get("href") or "")
+        if re.search(r"(?:tmall|taobao|jd\.com|sswj|advert|union\.click)", href, re.I):
+            wrapper = link
+            if wrapper.parent and wrapper.parent.name == "div" and wrapper.parent.get_text(" ", strip=True) == "":
+                wrapper = wrapper.parent
+            wrapper.decompose()
+    for img in list(container.find_all("img")):
+        if re.search(r"/images/SSWJ/|sswj", str(img.get("src") or ""), re.I):
+            wrapper = img
+            if wrapper.parent and wrapper.parent.name == "div" and wrapper.parent.get_text(" ", strip=True) == "":
+                wrapper = wrapper.parent
+            wrapper.decompose()
+    for cls in ("hidden-xs", "hidden-sm", "hidden-md", "hidden-lg"):
+        container.attrs.pop(cls, None)
+        classes = [value for value in container.get("class") or [] if value != cls]
+        if classes:
+            container["class"] = classes
+        else:
+            container.attrs.pop("class", None)
+    body = str(container)
+    return (
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
+        f"<base href='{MIKAN_BASE}/'/>"
+        f"<link rel='stylesheet' href='{MIKAN_BASE}/lib/bootstrap/dist/css/bootstrap.min.css'/>"
+        f"<link rel='stylesheet' href='{MIKAN_BASE}/lib/font-awesome/css/font-awesome.min.css'/>"
+        f"<link rel='stylesheet' href='{MIKAN_BASE}/css/mikan.min.css'/>"
+        "<style>html,body{margin:0;background:#17131f;color:#f5f5f7}body{padding:14px 16px 28px}"
+        ".container{width:100%!important;max-width:none!important;padding:0!important}"
+        ".bangumi-background{display:none!important}img{max-width:100%;height:auto}"
+        "a{color:#ffd48a}.table{color:#eee}.table>tbody>tr>td,.table>tbody>tr>th{border-color:#34303c}"
+        ".m-detail{padding:0!important}</style></head><body>" + body + "</body></html>"
+    )

@@ -155,6 +155,16 @@
       <div class="dialog-body" id="playlist-dialog-body"></div>
     </dialog>
 
+    <dialog id="mikan-page-dialog" class="mikan-page-dialog" aria-labelledby="mikan-page-title">
+      <div class="dialog-head">
+        <div class="dialog-title" id="mikan-page-title">Mikan 番剧</div>
+        <button type="button" class="icon-close" data-action="close-mikan-preview" aria-label="关闭">×</button>
+      </div>
+      <div class="mikan-page-frame-wrap">
+        <iframe id="mikan-page-frame" class="mikan-page-frame" title="Mikan 番剧详情" loading="lazy"></iframe>
+      </div>
+    </dialog>
+
     <div id="toast" popover="manual" role="status" hidden>
       <span id="toast-text"></span>
       <button id="toast-action" class="toast-button" type="button" hidden></button>

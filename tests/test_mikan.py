@@ -23,6 +23,7 @@ from cinebridge.mikan import (
     is_batch_title,
     magnet_from_enclosure,
     normalize_mikan_input,
+    render_mikan_embed,
     parse_feed,
     parse_mikan_schedule,
     parse_mikan_subgroups,
@@ -604,3 +605,29 @@ def test_task_target_is_persisted_and_replaced_on_requeue(tmp_path):
     assert third["id"] == first["id"]
     assert third["target"] == "movie"
     assert store.task(first["id"])["status"] == "queued"
+
+
+def test_mikan_embed_removes_header_ads_and_scripts():
+    raw = """
+    <html><body>
+      <div id="sk-header">站点导航</div>
+      <div id="sk-container" class="container hidden-sm">
+        <h1>Candy Caries</h1>
+        <script>alert('x')</script>
+        <a href="https://equity.tmall.com/tm?ad=1"><img src="/images/SSWJ/ad.jpg"/></a>
+        <div class="popover">订阅设置</div>
+        <a href="/Home/Bangumi/4056">Mikan 条目</a>
+      </div>
+      <footer>页脚</footer>
+    </body></html>
+    """
+    rendered = render_mikan_embed(raw, "4056")
+    assert "Candy Caries" in rendered
+    assert "站点导航" not in rendered
+    assert "页脚" not in rendered
+    assert "alert(" not in rendered
+    assert "tmall.com" not in rendered
+    assert "SSWJ/ad.jpg" not in rendered
+    assert "订阅设置" not in rendered
+    assert "/Home/Bangumi/4056" in rendered
+    assert 'target="_blank"' in rendered

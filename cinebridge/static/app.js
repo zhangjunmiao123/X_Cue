@@ -22,6 +22,9 @@
   const featuredDialogBody = $("#featured-detail-body");
   const playlistDialog = $("#playlist-dialog");
   const playlistDialogBody = $("#playlist-dialog-body");
+  const mikanPageDialog = $("#mikan-page-dialog");
+  const mikanPageFrame = $("#mikan-page-frame");
+  const mikanPageTitle = $("#mikan-page-title");
   const downloadDialog = $("#download-dialog");
   const downloadDialogBody = $("#download-dialog-body");
   const modePill = $("#mode-pill");
@@ -3265,11 +3268,11 @@
         const updated = String(card.updated || "").trim();
         return `
           <article class="mikan-browse-card">
-            <a class="mikan-browse-poster" href="${esc(card.url || "")}" target="_blank" rel="noopener noreferrer" title="在 Mikan 查看《${esc(title)}》">
+            <button type="button" class="mikan-browse-poster" data-action="mikan-preview" data-bangumi="${esc(card.id)}" data-title="${esc(title)}" title="在应用内查看《${esc(title)}》">
               ${card.image || card.poster ? `<img src="${esc(card.image || card.poster)}" alt="${esc(title)}" loading="lazy" />` : ""}
-            </a>
+            </button>
             <div class="mikan-browse-copy">
-              <a class="mikan-browse-title" href="${esc(card.url || "")}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>
+              <button type="button" class="mikan-browse-title" data-action="mikan-preview" data-bangumi="${esc(card.id)}" data-title="${esc(title)}">${esc(title)}</button>
               ${updated ? `<div class="mikan-browse-updated">${esc(updated)}</div>` : ""}
               <button
                 type="button"
@@ -3292,6 +3295,23 @@
           cardsHtml || `<div class="mikan-browse-empty">这一天暂无番组</div>`
         }</div>
       </div>`;
+  }
+
+  function openMikanPreview(bangumiId, title) {
+    if (!mikanPageDialog || !mikanPageFrame) return;
+    const id = String(bangumiId || "").trim();
+    if (!/^\d{1,9}$/.test(id)) {
+      showToast("Mikan 番剧 ID 无效");
+      return;
+    }
+    if (mikanPageTitle) mikanPageTitle.textContent = String(title || "Mikan 番剧");
+    mikanPageFrame.src = `/api/mikan/page/${encodeURIComponent(id)}`;
+    if (!mikanPageDialog.open) mikanPageDialog.showModal();
+  }
+
+  function closeMikanPreview() {
+    if (mikanPageDialog?.open) mikanPageDialog.close();
+    if (mikanPageFrame) mikanPageFrame.src = "about:blank";
   }
 
   async function loadMikanBrowse({ year = null, season = "", force = false } = {}) {
@@ -3984,9 +4004,9 @@
             ["queued", "submitting", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
           ) {
             const pct = matchedTask.status === "downloading" ? ` ${Math.round(matchedTask.progress || 0)}%` : "";
-            primaryBtn = `<span class="badge blue num">正在存${esc(activeDriveLabel)}${pct}</span>`;
+            primaryBtn = `<span class="badge blue num">正在nas下载${pct}</span>`;
           } else if (drive?.id) {
-            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-drive" data-rid="${esc(it.id)}" data-downloader="${esc(drive.id)}">存${esc(activeDriveLabel)}</button>`;
+            primaryBtn = `<button type="button" class="primary btn-sm" data-action="save-drive" data-rid="${esc(it.id)}" data-downloader="${esc(drive.id)}">nas下载</button>`;
           } else {
             primaryBtn = `<button type="button" class="primary btn-sm" data-action="open-xunlei-bind">连接迅雷</button>`;
           }
@@ -5998,7 +6018,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       if (replaceWithBadge && btn.isConnected) {
         const badgeEl = document.createElement("span");
         badgeEl.className = "badge blue num";
-        badgeEl.textContent = `正在存${label}`;
+        badgeEl.textContent = "正在nas下载";
         btn.replaceWith(badgeEl);
       }
       await loadState({ silent: true });
@@ -6273,6 +6293,10 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       } else if (action === "mikan-browse-retry") {
         state.mikanBrowseError = "";
         await loadMikanBrowse({ force: true });
+      } else if (action === "mikan-preview") {
+        openMikanPreview(btn.dataset.bangumi || "", btn.dataset.title || "");
+      } else if (action === "close-mikan-preview") {
+        closeMikanPreview();
       } else if (action === "mikan-follow") {
         if (btn.disabled) return;
         await openDownloadConfirm({
@@ -7343,6 +7367,26 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     playlistDialog.addEventListener("close", () => {
       state.playlistDialogMode = "";
       state.playlistPickerItem = null;
+    });
+  }
+
+  let mikanPageDialogDownTarget = null;
+  if (mikanPageDialog) {
+    mikanPageDialog.addEventListener("pointerdown", (e) => {
+      mikanPageDialogDownTarget = e.target;
+    });
+    mikanPageDialog.addEventListener("click", (e) => {
+      if (e.target === mikanPageDialog && mikanPageDialogDownTarget === mikanPageDialog) {
+        closeMikanPreview();
+      }
+      mikanPageDialogDownTarget = null;
+    });
+    mikanPageDialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closeMikanPreview();
+    });
+    mikanPageDialog.addEventListener("close", () => {
+      if (mikanPageFrame) mikanPageFrame.src = "about:blank";
     });
   }
 
