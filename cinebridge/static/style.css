@@ -2281,10 +2281,10 @@ dialog > #toast {
 }
 
 .featured-rail {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: 0;
+  justify-content: flex-start;
+  gap: 22px;
   width: 100%;
   max-width: 100%;
   margin: 0 auto;
@@ -2296,10 +2296,10 @@ dialog > #toast {
 }
 
 .featured-fixed-tabs {
-  grid-column: 2;
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 8px;
   width: max-content;
 }
@@ -2370,12 +2370,10 @@ dialog > #toast {
 
 .featured-genre-nav {
   flex: none;
-  grid-column: 3;
-  justify-self: start;
   display: inline-flex;
   align-items: center;
   gap: 0;
-  margin-left: 22px;
+  margin-left: 0;
   padding: 3px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 18px;
@@ -2513,6 +2511,9 @@ dialog > #toast {
   --synopsis-lines: 4;
   width: min(860px, 94%);
   height: 132px;
+  position: relative;
+  top: 10px;
+  z-index: 5;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2691,7 +2692,7 @@ dialog > #toast {
 
 .featured-board {
   position: relative;
-  height: 438px;
+  height: 560px;
   min-height: 0;
   display: flex;
   flex-direction: column;

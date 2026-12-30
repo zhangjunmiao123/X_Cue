@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 0.8.9 收敛主舞台分隔条与间距，保持轻微区分；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
+changelog                  = 0.8.10 主舞台文字层级与下移、分类标签靠左、右侧榜单卡片拉长；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
