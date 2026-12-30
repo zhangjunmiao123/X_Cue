@@ -311,12 +311,6 @@
     let grainPattern = null;
 
     function clonePalette(p) {
-      const boardMeta =
-        statusTone === "ok"
-          ? `${baseMeta ? `${baseMeta} · ` : ""}已入库迅雷`
-          : statusTone === "blue"
-            ? `${baseMeta ? `${baseMeta} · ` : ""}正在入库迅雷`
-            : baseMeta;
       return {
         base: [...p.base],
         glow1: [...p.glow1],
@@ -1532,8 +1526,14 @@
         ["queued", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
       ) {
         statusTone = "blue";
-        metaText = baseMeta ? `${baseMeta} · 正在存迅雷` : "正在存迅雷";
+        metaText = baseMeta ? `${baseMeta} · 正在nas下载` : "正在nas下载";
       }
+      const boardMeta =
+        statusTone === "ok"
+          ? `${baseMeta ? `${baseMeta} · ` : ""}已入库迅雷`
+          : statusTone === "blue"
+            ? `${baseMeta ? `${baseMeta} · ` : ""}正在nas下载`
+            : baseMeta;
       return {
         key: `featured-${category.id}-${raw.id ?? raw.key ?? index}`,
         title,
