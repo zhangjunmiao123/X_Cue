@@ -4356,10 +4356,10 @@
             seedStatsPending ? '<span class="search-seed-loading">正在后台查询做种数…</span> ' : ""
           }${
             seedKnownCount > 0
-              ? `${seedKnownCount} 条已获取做种数据；其余 ${unknownSeedCount} 条未查到做种数，无法判断做种速度。`
+              ? `${seedKnownCount} 条已获取做种数据；其余 ${unknownSeedCount} 条未查到做种数。`
               : seedStatsPending
                 ? ""
-                : `当前 ${unknownSeedCount} 条来源均未提供做种数，无法判断做种速度。`
+                : `当前 ${unknownSeedCount} 条来源均未提供做种数。`
           }接入 Prowlarr 可提高做种数据覆盖率，并查看下载中人数。</div>`
         : "";
     return `
