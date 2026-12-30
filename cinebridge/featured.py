@@ -26,17 +26,19 @@ from . import __version__
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 FEATURED_LIMIT = 50
+FEATURED_TOP_LIMIT = 100
 _BOARD_TOP_RE = re.compile(r"TOP \d+$")
 ANILIST_URL = "https://graphql.anilist.co"
 USER_AGENT = f"X_Cue/{__version__} (self-hosted media dashboard; https://github.com/zhangjunmiao123/X_Cue)"
 DOUBAN_SUGGEST_URL = "https://movie.douban.com/j/subject_suggest"
 DOUBAN_ABSTRACT_URL = "https://movie.douban.com/j/subject_abstract"
 DOUBAN_MOBILE_URL = "https://m.douban.com/movie/subject/{subject_id}/"
+DOUBAN_REXXAR_URL = "https://m.douban.com/rexxar/api/v2/movie/{subject_id}"
 MIKAN_SEARCH_URL = "https://mikanime.tv/Home/Search"
 TMDB_API_BASE = "https://api.tmdb.org"
 TMDB_TOKEN_ENVS = ("X_CUE_TMDB_TOKEN", "TMDB_READ_ACCESS_TOKEN")
 TMDB_TOKEN_SETTING = "tmdb_read_access_token_encrypted"
-TMDB_LOCALE_VERSION = 3
+TMDB_LOCALE_VERSION = 4
 
 
 def _board_title_with_count(title: str, count: int) -> str:
@@ -169,11 +171,11 @@ def _genre_category_id(group: str, slug: str) -> str:
 
 FEATURED_CATEGORY_ORDER = (
     "movie_trending",
-    "movie_new",
+    "movie_anticipated",
     "movie_top",
     *(_genre_category_id("movie", slug) for slug, _ in SIMKL_MOVIE_GENRES),
     "tv_trending",
-    "tv_new",
+    "tv_popular",
     "tv_top",
     *(_genre_category_id("tv", slug) for slug, _ in SIMKL_TV_GENRES),
     "anime_trending",
@@ -577,7 +579,7 @@ class DailyFeaturedSource:
     cache_key = ""
     # Bump when the per-item payload shape changes so today's cached payload is
     # replaced instead of being served without the new fields.
-    CACHE_VERSION = 5
+    CACHE_VERSION = 6
     RETRY_DELAY = 15 * 60
 
     def __init__(self, store, client_factory=None, clock=None):
@@ -694,10 +696,11 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "AniList 全站正在升温",
-                "board_title": f"近期热门动画 TOP {FEATURED_LIMIT}",
+                "board_title": f"近期热门动画 TOP {FEATURED_TOP_LIMIT}",
                 "eyebrow": "ANILIST TRENDING",
                 "query": "sort: [TRENDING_DESC]",
                 "per_page": FEATURED_LIMIT,
+                "limit": FEATURED_TOP_LIMIT,
             },
             {
                 "id": "anime_season",
@@ -705,10 +708,11 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": f"{year} {season_label}新番",
-                "board_title": f"当季新番 TOP {FEATURED_LIMIT}",
+                "board_title": f"当季新番 TOP {FEATURED_TOP_LIMIT}",
                 "eyebrow": "ANILIST DAILY",
                 "query": f"season: {season}, seasonYear: {year}, sort: [POPULARITY_DESC]",
                 "per_page": FEATURED_LIMIT,
+                "limit": FEATURED_TOP_LIMIT,
             },
             {
                 "id": "anime_top",
@@ -716,10 +720,11 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "高人气口碑之作",
-                "board_title": f"高分动画 TOP {FEATURED_LIMIT}",
+                "board_title": f"高分动画 TOP {FEATURED_TOP_LIMIT}",
                 "eyebrow": "ANILIST TOP RATED",
                 "query": "sort: [SCORE_DESC]",
                 "per_page": FEATURED_LIMIT,
+                "limit": FEATURED_TOP_LIMIT,
                 "popularity_min": 20000,
             },
         ]
@@ -787,21 +792,41 @@ class AniListFeatured(DailyFeaturedSource):
                     break
             return items
 
-        query = (
-            "query { Page(page: 1, perPage: %d) { media(type: ANIME, isAdult: false, %s) { %s } } }"
-            % (int(spec.get("per_page", 24)), spec["query"], ANILIST_MEDIA_FIELDS)
-        )
-        page = self._post(client, query)
-        rows = [row for row in (page.get("media") or []) if isinstance(row, dict)]
+        target = min(FEATURED_TOP_LIMIT, int(spec.get("limit") or FEATURED_LIMIT))
+        per_page = max(1, min(FEATURED_LIMIT, int(spec.get("per_page") or FEATURED_LIMIT)))
         popularity_min = int(spec.get("popularity_min") or 0)
-        if popularity_min:
-            rows = [
-                row
-                for row in rows
-                if int(row.get("popularity") or 0) >= popularity_min and row.get("format") != "MUSIC"
-            ]
-        items = [_media_item(row, index + 1) for index, row in enumerate(rows[:FEATURED_LIMIT])]
-        return [item for item in items if item.get("poster")]
+        items = []
+        seen_ids = set()
+        # AniList caps Page.perPage at 50; the first three fixed boards need two pages.
+        for page_number in range(1, 13):
+            query = (
+                "query { Page(page: %d, perPage: %d) { media(type: ANIME, isAdult: false, %s) { %s } } }"
+                % (page_number, per_page, spec["query"], ANILIST_MEDIA_FIELDS)
+            )
+            page = self._post(client, query)
+            rows = [row for row in (page.get("media") or []) if isinstance(row, dict)]
+            if not rows:
+                break
+            new_rows = 0
+            for row in rows:
+                media_id = row.get("id")
+                if media_id in seen_ids:
+                    continue
+                seen_ids.add(media_id)
+                new_rows += 1
+                if popularity_min and (
+                    int(row.get("popularity") or 0) < popularity_min or row.get("format") == "MUSIC"
+                ):
+                    continue
+                item = _media_item(row, len(items) + 1)
+                if not item.get("poster"):
+                    continue
+                items.append(item)
+                if len(items) >= target:
+                    return items
+            if len(rows) < per_page or new_rows == 0:
+                break
+        return items
 
     @staticmethod
     def _post(client, query: str) -> dict:
@@ -848,27 +873,30 @@ class SimklFeatured(DailyFeaturedSource):
     cache_key = "featured_simkl_cache_v1"
 
     def _fetch_categories(self, client, now: datetime):
-        movies = self._get_trending(client, "movies")
-        series = self._get_trending(client, "tv")
-        movie_items = [
-            self._simkl_item(row, "movie", index + 1) for index, row in enumerate(movies[:FEATURED_LIMIT])
-        ]
-        tv_items = [
-            self._simkl_item(row, "tv", index + 1) for index, row in enumerate(series[:FEATURED_LIMIT])
-        ]
-        if not movie_items or not tv_items:
-            raise FeaturedError("Simkl 榜单为空")
         site_specs = [
             {
-                "id": "movie_new",
+                "id": "movie_trending",
                 "group": "movie",
                 "kind": "movie",
-                "path": "/movies/new/new/",
-                "name": "最新上线",
-                "subtitle": "Simkl 已上线新片",
-                "board_title": f"最新上线电影 TOP {FEATURED_LIMIT}",
-                "eyebrow": "SIMKL NEW",
+                "path": "/movies/all/popular-today/",
+                "name": "热门电影",
+                "subtitle": "Simkl 今日全站热度",
+                "board_title": f"热门电影 TOP {FEATURED_TOP_LIMIT}",
+                "eyebrow": "SIMKL TRENDING",
                 "genre_label": "",
+                "limit": FEATURED_TOP_LIMIT,
+            },
+            {
+                "id": "movie_anticipated",
+                "group": "movie",
+                "kind": "movie",
+                "path": "/movies/new/most-anticipated/",
+                "name": "最受期待",
+                "subtitle": "Simkl 影迷最期待的待映新片",
+                "board_title": f"最受期待电影 TOP {FEATURED_TOP_LIMIT}",
+                "eyebrow": "SIMKL MOST ANTICIPATED",
+                "genre_label": "",
+                "limit": FEATURED_TOP_LIMIT,
             },
             {
                 "id": "movie_top",
@@ -877,9 +905,10 @@ class SimklFeatured(DailyFeaturedSource):
                 "path": "/movies/all/top-rated/all-years/",
                 "name": "高分电影",
                 "subtitle": "Simkl 全年代 Top Rated",
-                "board_title": f"高分电影 TOP {FEATURED_LIMIT}",
+                "board_title": f"高分电影 TOP {FEATURED_TOP_LIMIT}",
                 "eyebrow": "SIMKL TOP RATED",
                 "genre_label": "",
+                "limit": FEATURED_TOP_LIMIT,
             },
         ]
         for slug, label in SIMKL_MOVIE_GENRES:
@@ -894,20 +923,34 @@ class SimklFeatured(DailyFeaturedSource):
                     "board_title": f"{label}电影 TOP {FEATURED_LIMIT}",
                     "eyebrow": "SIMKL GENRE",
                     "genre_label": label,
+                    "limit": FEATURED_LIMIT,
                 }
             )
         site_specs.extend(
             [
                 {
-                    "id": "tv_new",
+                    "id": "tv_trending",
                     "group": "tv",
                     "kind": "tv",
-                    "path": "/tv/premieres/new/",
-                    "name": "最新上线",
-                    "subtitle": "Simkl 已上线新剧",
-                "board_title": f"最新上线剧集 TOP {FEATURED_LIMIT}",
-                    "eyebrow": "SIMKL NEW",
+                    "path": "/tv/all/popular-today/",
+                    "name": "热门剧集",
+                    "subtitle": "Simkl 今日全站热度",
+                    "board_title": f"热门剧集 TOP {FEATURED_TOP_LIMIT}",
+                    "eyebrow": "SIMKL TRENDING",
                     "genre_label": "",
+                    "limit": FEATURED_TOP_LIMIT,
+                },
+                {
+                    "id": "tv_popular",
+                    "group": "tv",
+                    "kind": "tv",
+                    "path": "/tv/all/popular/all-years/",
+                    "name": "全年代热门",
+                    "subtitle": "Simkl 全年代人气剧集",
+                    "board_title": f"全年代热门剧集 TOP {FEATURED_TOP_LIMIT}",
+                    "eyebrow": "SIMKL ALL-TIME POPULAR",
+                    "genre_label": "",
+                    "limit": FEATURED_TOP_LIMIT,
                 },
                 {
                     "id": "tv_top",
@@ -916,9 +959,10 @@ class SimklFeatured(DailyFeaturedSource):
                     "path": "/tv/all/top-rated/all-years/",
                     "name": "高分剧集",
                     "subtitle": "Simkl 全年代 Top Rated",
-                "board_title": f"高分剧集 TOP {FEATURED_LIMIT}",
+                    "board_title": f"高分剧集 TOP {FEATURED_TOP_LIMIT}",
                     "eyebrow": "SIMKL TOP RATED",
                     "genre_label": "",
+                    "limit": FEATURED_TOP_LIMIT,
                 },
             ]
         )
@@ -934,13 +978,18 @@ class SimklFeatured(DailyFeaturedSource):
                     "board_title": f"{label}剧集 TOP {FEATURED_LIMIT}",
                     "eyebrow": "SIMKL GENRE",
                     "genre_label": label,
+                    "limit": FEATURED_LIMIT,
                 }
             )
 
         def load_site(spec):
             try:
                 return spec, self._fetch_simkl_site_items(
-                    client, spec["path"], spec["kind"], spec["genre_label"]
+                    client,
+                    spec["path"],
+                    spec["kind"],
+                    spec.get("genre_label", ""),
+                    spec.get("limit", FEATURED_LIMIT),
                 )
             except Exception:
                 return spec, []
@@ -950,58 +999,32 @@ class SimklFeatured(DailyFeaturedSource):
             for spec, items in pool.map(load_site, site_specs):
                 if items:
                     site_items[spec["id"]] = items
-        for required in ("movie_new", "movie_top", "tv_new", "tv_top"):
+        for required in (
+            "movie_trending",
+            "movie_anticipated",
+            "movie_top",
+            "tv_trending",
+            "tv_popular",
+            "tv_top",
+        ):
             if not site_items.get(required):
                 raise FeaturedError(f"Simkl 榜单为空：{required}")
 
-        categories = [
-            self._make_category(
-                "movie_trending",
-                "热门电影",
-                "movie",
-                "Simkl 本周电影趋势",
-                f"热门电影 TOP {FEATURED_LIMIT}",
-                "SIMKL TRENDING",
-                movie_items,
-            )
-        ]
+        categories = []
         for spec in site_specs:
-            if spec["group"] == "movie" and spec["id"] in site_items:
-                categories.append(
-                    self._make_category(
-                        spec["id"],
-                        spec["name"],
-                        spec["group"],
-                        spec["subtitle"],
-                        spec["board_title"],
-                        spec["eyebrow"],
-                        site_items[spec["id"]],
-                    )
+            if spec["id"] not in site_items:
+                continue
+            categories.append(
+                self._make_category(
+                    spec["id"],
+                    spec["name"],
+                    spec["group"],
+                    spec["subtitle"],
+                    spec["board_title"],
+                    spec["eyebrow"],
+                    site_items[spec["id"]],
                 )
-        categories.append(
-            self._make_category(
-                "tv_trending",
-                "热门剧集",
-                "tv",
-                "Simkl 本周剧集趋势",
-                f"热门剧集 TOP {FEATURED_LIMIT}",
-                "SIMKL TRENDING",
-                tv_items,
             )
-        )
-        for spec in site_specs:
-            if spec["group"] == "tv" and spec["id"] in site_items:
-                categories.append(
-                    self._make_category(
-                        spec["id"],
-                        spec["name"],
-                        spec["group"],
-                        spec["subtitle"],
-                        spec["board_title"],
-                        spec["eyebrow"],
-                        site_items[spec["id"]],
-                    )
-                )
         return categories
 
     def _make_category(self, category_id, name, group, subtitle, board_title, eyebrow, items):
@@ -1018,7 +1041,9 @@ class SimklFeatured(DailyFeaturedSource):
         }
 
     @staticmethod
-    def _fetch_simkl_site_items(client, path: str, kind: str, genre_label: str = "") -> list[dict]:
+    def _fetch_simkl_site_items(
+        client, path: str, kind: str, genre_label: str = "", limit: int = FEATURED_LIMIT
+    ) -> list[dict]:
         response = client.get(
             f"https://simkl.com{path}",
             headers={
@@ -1028,7 +1053,7 @@ class SimklFeatured(DailyFeaturedSource):
             },
         )
         response.raise_for_status()
-        return SimklFeatured._parse_simkl_site_items(response.text, kind, genre_label)[:FEATURED_LIMIT]
+        return SimklFeatured._parse_simkl_site_items(response.text, kind, genre_label)[:limit]
 
     @staticmethod
     def _parse_simkl_site_items(text: str, kind: str, genre_label: str = "") -> list[dict]:
@@ -1855,12 +1880,14 @@ class FeaturedLocalizer:
 
         has_zh_title = bool(zh_title or _has_cjk(entry.get("title")) or _has_cjk(item.get("title")))
         if not (entry.get("overview") and has_zh_title):
-            for query in self._candidate_queries(item, zh_title)[:4]:
+            for query in self._douban_queries(item, zh_title):
                 try:
                     rows = self._douban_suggest(client, query)
                 except Exception:
                     rows = []
-                ranked = self._rank_douban(rows, item)
+                ranked = self._rank_douban(rows, item, query)
+                if not ranked:
+                    ranked = self._douban_single_fallback(rows, item, expected_type)
                 for candidate in ranked[:3]:
                     detail = self._douban_detail(client, candidate, expected_type)
                     if not detail:
@@ -2007,6 +2034,33 @@ class FeaturedLocalizer:
                 result.append(value)
         return result
 
+    def _douban_queries(self, item: dict, zh_title: str) -> list[str]:
+        values = list(self._candidate_queries(item, zh_title))
+        extras = []
+        for value in values:
+            for separator in (" - ", " – ", " — "):
+                if separator not in value:
+                    continue
+                head = value.split(separator, 1)[0].strip()
+                if len(head) >= 3:
+                    extras.append(head)
+            match = re.match(r"(.+?)\s+(?:season|series)\s+\d+\b", value, re.I)
+            if match:
+                head = match.group(1).strip()
+                if len(head) >= 3:
+                    extras.append(head)
+        result = []
+        seen = set()
+        for value in [*values, *extras]:
+            text = str(value or "").strip()
+            key = _title_key(text)
+            if text and key and key not in seen:
+                seen.add(key)
+                result.append(text)
+            if len(result) >= 8:
+                break
+        return result
+
     def _douban_suggest(self, client, query: str) -> list[dict]:
         now_ts = self._clock().timestamp()
         with self._lock:
@@ -2025,7 +2079,7 @@ class FeaturedLocalizer:
                     self._douban_backoff_until = now_ts + self.DOUBAN_BACKOFF
         return result
 
-    def _rank_douban(self, rows: list[dict], item: dict) -> list[dict]:
+    def _rank_douban(self, rows: list[dict], item: dict, query: str = "") -> list[dict]:
         expected_titles = []
         for value in (
             item.get("title"),
@@ -2037,6 +2091,8 @@ class FeaturedLocalizer:
             value = str(value or "").strip()
             if value:
                 expected_titles.append(value)
+        if str(query or "").strip():
+            expected_titles.append(str(query).strip())
         expected_year = _year_from_value(item.get("year"))
         scored = []
         for row in rows:
@@ -2069,6 +2125,23 @@ class FeaturedLocalizer:
                 scored.append((score, row))
         scored.sort(key=lambda value: value[0], reverse=True)
         return [row for _score, row in scored]
+
+    @staticmethod
+    def _douban_single_fallback(rows: list[dict], item: dict, expected_type: str) -> list[dict]:
+        if len(rows) != 1:
+            return []
+        row = rows[0]
+        if not re.fullmatch(r"\d{1,12}", str(row.get("id") or "")):
+            return []
+        if not _has_cjk(row.get("title")):
+            return []
+        if expected_type == "movie" and str(row.get("type") or "").strip().lower() not in ("movie", ""):
+            return []
+        expected_year = _year_from_value(item.get("year"))
+        row_year = _year_from_value(row.get("year"))
+        if expected_year and row_year and expected_year == row_year:
+            return [row]
+        return []
 
     def _douban_detail(self, client, candidate: dict, expected_type: str) -> dict | None:
         subject_id = str(candidate.get("id") or "")
@@ -2103,6 +2176,11 @@ class FeaturedLocalizer:
 
         title = str(candidate.get("title") or mobile.get("title") or "").strip()
         overview = str(mobile.get("overview") or "").strip()
+        rexxar = {}
+        if not overview:
+            rexxar = self._douban_rexxar(client, subject_id)
+            title = title or str(rexxar.get("title") or "").strip()
+            overview = str(rexxar.get("intro") or "").strip()
         if not title and not overview:
             return None
         result = {
@@ -2120,7 +2198,73 @@ class FeaturedLocalizer:
             result["douban_rating"] = rating or None
             result["episodes_total"] = int(subject.get("episodes_count") or 0) or None
             result["duration_minutes"] = _minutes_value(subject.get("duration"))
+        elif rexxar:
+            if rexxar.get("genres"):
+                result["genres"] = list(rexxar["genres"])
+            if rexxar.get("countries"):
+                result["region"] = str(rexxar["countries"][0])
+            if rexxar.get("directors"):
+                result["directors"] = list(rexxar["directors"])
+            if rexxar.get("actors"):
+                result["actors"] = list(rexxar["actors"])
+            if rexxar.get("rating"):
+                result["douban_rating"] = str(rexxar["rating"])
+            if rexxar.get("episodes_total"):
+                result["episodes_total"] = rexxar["episodes_total"]
+            duration = next((value for value in rexxar.get("durations") or [] if value), "")
+            if duration:
+                result["duration_minutes"] = _minutes_value(duration)
         return result
+
+    @staticmethod
+    def _douban_rexxar(client, subject_id: str) -> dict:
+        try:
+            response = client.get(
+                DOUBAN_REXXAR_URL.format(subject_id=subject_id),
+                headers={
+                    "User-Agent": MOBILE_BROWSER_UA,
+                    "Accept": "application/json",
+                    "Referer": "https://m.douban.com/",
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except Exception:
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        directors = [
+            str(item.get("name") or "").strip()
+            for item in payload.get("directors") or []
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        ]
+        actors = [
+            str(item.get("name") or "").strip()
+            for item in payload.get("actors") or []
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        ]
+        duration_values = []
+        for item in payload.get("durations") or []:
+            value = str(item or "").strip()
+            if value:
+                duration_values.append(value)
+        try:
+            episodes_total = int(payload.get("episodes_count") or 0) or None
+        except (TypeError, ValueError):
+            episodes_total = None
+        rating_payload = payload.get("rating") if isinstance(payload.get("rating"), dict) else {}
+        rating = rating_payload.get("value")
+        return {
+            "title": str(payload.get("title") or "").strip(),
+            "intro": _clean_text(payload.get("intro") or "", limit=1600),
+            "genres": [str(value) for value in (payload.get("genres") or []) if str(value).strip()],
+            "countries": [str(value) for value in (payload.get("countries") or []) if str(value).strip()],
+            "directors": directors[:5],
+            "actors": actors[:8],
+            "rating": rating,
+            "episodes_total": episodes_total,
+            "durations": duration_values,
+        }
 
     @staticmethod
     def _parse_douban_mobile(text: str) -> dict:

@@ -466,10 +466,17 @@ class Store:
                 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,
                   created REAL NOT NULL, message TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS custom_lists(id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                  created REAL NOT NULL, updated REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS custom_list_items(id TEXT PRIMARY KEY, list_id TEXT NOT NULL,
+                  title TEXT NOT NULL, year INTEGER NOT NULL DEFAULT 0, poster TEXT NOT NULL DEFAULT '',
+                  query TEXT NOT NULL DEFAULT '',
+                  created REAL NOT NULL, UNIQUE(list_id, title, year));
                 CREATE INDEX IF NOT EXISTS idx_resources_source_created ON resources(source_id, created DESC);
                 CREATE INDEX IF NOT EXISTS idx_resources_created ON resources(created);
                 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created DESC);
                 CREATE INDEX IF NOT EXISTS idx_watchlist_subject ON watchlist(subject_id);
+                CREATE INDEX IF NOT EXISTS idx_custom_list_items_list ON custom_list_items(list_id, created);
                 """)
                 columns = {r[1] for r in db.execute("PRAGMA table_info(watchlist)")}
                 if "cover" not in columns:
@@ -483,6 +490,9 @@ class Store:
                 task_columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
                 if "target" not in task_columns:
                     db.execute("ALTER TABLE tasks ADD COLUMN target TEXT NOT NULL DEFAULT ''")
+                custom_item_columns = {r[1] for r in db.execute("PRAGMA table_info(custom_list_items)")}
+                if "query" not in custom_item_columns:
+                    db.execute("ALTER TABLE custom_list_items ADD COLUMN query TEXT NOT NULL DEFAULT ''")
         except PermissionError as exc:
             raise PermissionError(perm_msg) from exc
         except sqlite3.OperationalError as exc:
@@ -640,7 +650,7 @@ class Store:
 
         cid = obj.get("id") or uuid.uuid4().hex
         kind = obj["kind"]
-        if kind not in ("alist", "json", "cd2", "gateway", "xunlei"):
+        if kind not in ("alist", "json", "cd2", "gateway", "prowlarr", "xunlei"):
             raise ValueError("未知连接类型")
         with self.write_db() as db:
             config = dict(obj.get("config", {}))
@@ -675,8 +685,12 @@ class Store:
                     raise ValueError("连接地址须为 HTTP(S)，凭据请填写在令牌字段")
                 if kind == "gateway" and (url.scheme != "https" or url.query or set(config) - {"url", "token"}):
                     raise ValueError("云端网关须使用 HTTPS，仅填写网关地址和访问令牌")
-                if kind in ("alist", "cd2", "xunlei") and url.query:
+                if kind in ("alist", "cd2", "prowlarr", "xunlei") and url.query:
                     raise ValueError("服务地址不能包含查询参数")
+                if kind == "prowlarr" and set(config) - {"url", "token"}:
+                    raise ValueError("Prowlarr 仅填写根地址和 API Key")
+                if kind == "prowlarr" and not str(config.get("token") or "").strip():
+                    raise ValueError("Prowlarr 需要填写 API Key")
                 if kind == "cd2" and "root" in config:
                     config["root"] = normalize_cloud_path(config.get("root"), default="/")
             encrypted = self.cipher.encrypt(json.dumps(config).encode()).decode()
@@ -734,6 +748,167 @@ class Store:
                     if isinstance(sub, dict) and sub.get("downloader_id") == cid:
                         raise ValueError("连接仍被订阅使用")
             db.execute("DELETE FROM connections WHERE id=?", (cid,))
+
+    CUSTOM_LIST_MAX = 100
+    CUSTOM_LIST_ITEM_MAX = 500
+
+    @staticmethod
+    def _clean_custom_list_name(name) -> str:
+        value = re.sub(r"\s+", " ", str(name or "")).strip()
+        if not 1 <= len(value) <= 40:
+            raise ValueError("片单名称需为 1 至 40 个字符")
+        return value
+
+    @staticmethod
+    def _safe_custom_list_poster(poster) -> str:
+        value = str(poster or "").strip()
+        if not value:
+            return ""
+        if len(value) > 512 or any(ord(ch) < 32 for ch in value) or "\\" in value:
+            raise ValueError("海报地址格式不正确")
+        parts = urlsplit(value)
+        path = unquote(parts.path)
+        if (
+            parts.scheme
+            or parts.netloc
+            or parts.fragment
+            or not (path.startswith("/api/") or path.startswith("/static/"))
+            or ".." in path.split("/")
+        ):
+            raise ValueError("海报地址格式不正确")
+        return value
+
+    def _custom_list_items(self, db, list_id):
+        rows = db.execute(
+            "SELECT id, title, year, poster, query, created FROM custom_list_items "
+            "WHERE list_id=? ORDER BY created ASC, rowid ASC",
+            (list_id,),
+        ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "year": row["year"] or None,
+                "poster": row["poster"],
+                "query": row["query"],
+                "created": row["created"],
+            }
+            for row in rows
+        ]
+
+    def _custom_list_from_row(self, db, row):
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "created": row["created"],
+            "updated": row["updated"],
+            "items": self._custom_list_items(db, row["id"]),
+        }
+
+    def custom_playlists(self):
+        with self.db() as db:
+            rows = db.execute("SELECT * FROM custom_lists ORDER BY created ASC, rowid ASC").fetchall()
+            return [self._custom_list_from_row(db, row) for row in rows]
+
+    def custom_playlist(self, list_id):
+        with self.db() as db:
+            row = db.execute("SELECT * FROM custom_lists WHERE id=?", (list_id,)).fetchone()
+            return self._custom_list_from_row(db, row) if row else None
+
+    def create_custom_playlist(self, name):
+        clean_name = self._clean_custom_list_name(name)
+        now = time.time()
+        list_id = uuid.uuid4().hex
+        with self.write_db() as db:
+            count = db.execute("SELECT COUNT(*) FROM custom_lists").fetchone()[0]
+            if count >= self.CUSTOM_LIST_MAX:
+                raise ValueError(f"最多创建 {self.CUSTOM_LIST_MAX} 个自建片单")
+            for row in db.execute("SELECT name FROM custom_lists").fetchall():
+                if str(row["name"]).casefold() == clean_name.casefold():
+                    raise ValueError("已存在同名片单")
+            db.execute(
+                "INSERT INTO custom_lists(id, name, created, updated) VALUES (?,?,?,?)",
+                (list_id, clean_name, now, now),
+            )
+            row = db.execute("SELECT * FROM custom_lists WHERE id=?", (list_id,)).fetchone()
+            return self._custom_list_from_row(db, row)
+
+    def rename_custom_playlist(self, list_id, name):
+        clean_name = self._clean_custom_list_name(name)
+        with self.write_db() as db:
+            row = db.execute("SELECT * FROM custom_lists WHERE id=?", (list_id,)).fetchone()
+            if not row:
+                raise ValueError("片单不存在")
+            for other in db.execute("SELECT id, name FROM custom_lists WHERE id<>?", (list_id,)).fetchall():
+                if str(other["name"]).casefold() == clean_name.casefold():
+                    raise ValueError("已存在同名片单")
+            now = time.time()
+            db.execute("UPDATE custom_lists SET name=?, updated=? WHERE id=?", (clean_name, now, list_id))
+            saved = db.execute("SELECT * FROM custom_lists WHERE id=?", (list_id,)).fetchone()
+            return self._custom_list_from_row(db, saved)
+
+    def delete_custom_playlist(self, list_id):
+        with self.write_db() as db:
+            if not db.execute("SELECT 1 FROM custom_lists WHERE id=?", (list_id,)).fetchone():
+                raise ValueError("片单不存在")
+            db.execute("DELETE FROM custom_list_items WHERE list_id=?", (list_id,))
+            db.execute("DELETE FROM custom_lists WHERE id=?", (list_id,))
+
+    def add_custom_playlist_item(self, list_id, title, year=None, poster="", query=""):
+        clean_title = re.sub(r"\s+", " ", str(title or "")).strip()
+        if not 1 <= len(clean_title) <= 200:
+            raise ValueError("影片名称需为 1 至 200 个字符")
+        clean_query = re.sub(r"\s+", " ", str(query or "")).strip() or clean_title
+        if len(clean_query) > 200:
+            raise ValueError("检索词不能超过 200 个字符")
+        try:
+            clean_year = 0 if year in (None, "") else int(year)
+        except (TypeError, ValueError):
+            raise ValueError("影片年份格式不正确") from None
+        if clean_year and not 1880 <= clean_year <= 2200:
+            raise ValueError("影片年份格式不正确")
+        clean_poster = self._safe_custom_list_poster(poster)
+        now = time.time()
+        with self.write_db() as db:
+            if not db.execute("SELECT 1 FROM custom_lists WHERE id=?", (list_id,)).fetchone():
+                raise ValueError("片单不存在")
+            count = db.execute(
+                "SELECT COUNT(*) FROM custom_list_items WHERE list_id=?", (list_id,)
+            ).fetchone()[0]
+            if count >= self.CUSTOM_LIST_ITEM_MAX:
+                raise ValueError(f"单个片单最多保存 {self.CUSTOM_LIST_ITEM_MAX} 部影片")
+            duplicate = db.execute(
+                "SELECT 1 FROM custom_list_items WHERE list_id=? AND title=? COLLATE NOCASE AND year=?",
+                (list_id, clean_title, clean_year),
+            ).fetchone()
+            if duplicate:
+                raise ValueError("这部影片已在片单中")
+            item_id = uuid.uuid4().hex
+            db.execute(
+                "INSERT INTO custom_list_items(id, list_id, title, year, poster, query, created) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (item_id, list_id, clean_title, clean_year, clean_poster, clean_query, now),
+            )
+            db.execute("UPDATE custom_lists SET updated=? WHERE id=?", (now, list_id))
+            return {
+                "id": item_id,
+                "title": clean_title,
+                "year": clean_year or None,
+                "poster": clean_poster,
+                "query": clean_query,
+                "created": now,
+            }
+
+    def remove_custom_playlist_item(self, list_id, item_id):
+        with self.write_db() as db:
+            if not db.execute("SELECT 1 FROM custom_lists WHERE id=?", (list_id,)).fetchone():
+                raise ValueError("片单不存在")
+            deleted = db.execute(
+                "DELETE FROM custom_list_items WHERE id=? AND list_id=?", (item_id, list_id)
+            ).rowcount
+            if not deleted:
+                raise ValueError("片单条目不存在")
+            db.execute("UPDATE custom_lists SET updated=? WHERE id=?", (time.time(), list_id))
 
     def enqueue(self, title, magnet, downloader_id, root, target=""):
         canonical_magnet, h = normalize_magnet(magnet)

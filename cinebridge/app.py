@@ -396,7 +396,7 @@ class Model(BaseModel):
 class Connection(Model):
     id: str | None = None
     name: str = Field(min_length=1, max_length=100)
-    kind: Literal["alist", "json", "cd2", "gateway", "xunlei"]
+    kind: Literal["alist", "json", "cd2", "gateway", "prowlarr", "xunlei"]
     config: dict[str, str]
     enabled: bool = True
 
@@ -456,6 +456,17 @@ class Task(Model):
 
 class TmdbTokenBody(Model):
     token: str = Field(default="", max_length=4096)
+
+
+class PlaylistBody(Model):
+    name: str = Field(min_length=1, max_length=40)
+
+
+class PlaylistItemBody(Model):
+    title: str = Field(min_length=1, max_length=200)
+    year: int | None = Field(default=None, ge=1880, le=2200)
+    poster: str = Field(default="", max_length=512)
+    query: str = Field(default="", max_length=200)
 
 
 class RetryOptions(Model):
@@ -1213,6 +1224,37 @@ def create_app(
             out.append(row)
         return out
 
+    @app.get("/api/playlists")
+    def playlists():
+        return [] if is_demo else store.custom_playlists()
+
+    @app.post("/api/playlists")
+    def playlist_create(body: PlaylistBody):
+        _guard_demo()
+        return store.create_custom_playlist(body.name)
+
+    @app.post("/api/playlists/{list_id}")
+    def playlist_rename(list_id: str, body: PlaylistBody):
+        _guard_demo()
+        return store.rename_custom_playlist(list_id, body.name)
+
+    @app.delete("/api/playlists/{list_id}")
+    def playlist_delete(list_id: str):
+        _guard_demo()
+        store.delete_custom_playlist(list_id)
+        return {"ok": True}
+
+    @app.post("/api/playlists/{list_id}/items")
+    def playlist_item_add(list_id: str, body: PlaylistItemBody):
+        _guard_demo()
+        return store.add_custom_playlist_item(list_id, body.title, body.year, body.poster, body.query)
+
+    @app.delete("/api/playlists/{list_id}/items/{item_id}")
+    def playlist_item_remove(list_id: str, item_id: str):
+        _guard_demo()
+        store.remove_custom_playlist_item(list_id, item_id)
+        return {"ok": True}
+
     @app.post("/api/watchlist/watch-all")
     def watchlist_watch_all():
         _guard_demo()
@@ -1544,6 +1586,7 @@ def create_app(
                 "connections": [],
                 "douban": None,
                 "watchlist": [],
+                "playlists": [],
                 "tasks": [],
                 "worker": {"enabled": False, "last_tick": 0, "message": ""},
                 "mikan": {
@@ -1586,6 +1629,7 @@ def create_app(
             "connections": conns,
             "douban": subs[0] if subs else None,
             "watchlist": wl,
+            "playlists": store.custom_playlists(),
             "tasks": store.tasks(),
             "worker": {"enabled": worker, "last_tick": engine.last_tick, "message": engine.worker_error},
             "mikan": engine.mikan.public_state(),

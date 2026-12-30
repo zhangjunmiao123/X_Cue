@@ -475,14 +475,18 @@ def test_mikan_browse_season_parses_and_caches_weekdays(tmp_path):
 def test_mikan_subgroups_parse_and_cache(tmp_path):
     now = 1_800_000_000
     page = """
+      <div class="subgroup-scroll-top-1230"></div>
       <div class="subgroup-text" id="1230">
         <a href="/Home/PublishGroup/1003">Prejudice-Studio</a>
         <a href="/RSS/Bangumi?bangumiId=4056&amp;subgroupid=1230">RSS</a>
       </div>
+      <table><tr><td>2026/12/17 12:30</td></tr></table>
+      <div class="subgroup-scroll-top-615"></div>
       <div class="subgroup-text" id="615">
         <a href="/Home/PublishGroup/392">&#x4E09;&#x660E;&#x6CBB;&#x6446;&#x70C2;&#x7EC4;</a>
         <a href="/RSS/Bangumi?bangumiId=4056&amp;subgroupid=615">RSS</a>
       </div>
+      <table><tr><td>2026/12/27 09:05</td></tr></table>
     """
     calls = []
 
@@ -499,8 +503,8 @@ def test_mikan_subgroups_parse_and_cache(tmp_path):
     )
     groups = tracker.subgroups("4056")
     assert groups == [
-        {"id": "1230", "name": "Prejudice-Studio"},
-        {"id": "615", "name": "三明治摆烂组"},
+        {"id": "615", "name": "三明治摆烂组", "updated": "2026/12/27"},
+        {"id": "1230", "name": "Prejudice-Studio", "updated": "2026/12/17"},
     ]
     assert tracker.subgroups("4056") == groups
     assert len(calls) == 1
@@ -551,7 +555,7 @@ def test_mikan_api_returns_subgroups(tmp_path):
     client = TestClient(app)
     response = client.get("/api/mikan/bangumi/4056/groups")
     assert response.status_code == 200
-    assert response.json()["groups"] == [{"id": "1230", "name": "Prejudice-Studio"}]
+    assert response.json()["groups"] == [{"id": "1230", "name": "Prejudice-Studio", "updated": ""}]
     assert client.get("/api/mikan/bangumi/not-a-number/groups").status_code == 400
 
 

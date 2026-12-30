@@ -703,6 +703,159 @@ def test_title_key_preserves_japanese_kana():
     assert _title_key("となりのトトロ") == "となりのトトロ"
 
 
+def test_douban_single_result_with_year_fills_translated_title(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_suggest":
+            assert request.url.params["q"] == "Proxies"
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "37854570",
+                        "title": "以他人之名",
+                        "sub_title": "En nombre de otro",
+                        "year": "2026",
+                        "type": "movie",
+                    }
+                ],
+            )
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_abstract":
+            return httpx.Response(
+                200,
+                json={
+                    "r": 0,
+                    "subject": {
+                        "subtype": "Movie",
+                        "types": ["剧情", "惊悚"],
+                        "region": "西班牙",
+                        "directors": ["导演甲"],
+                        "actors": ["演员甲"],
+                        "rate": "7.1",
+                        "episodes_count": "",
+                        "duration": "112分钟",
+                    },
+                },
+            )
+        if request.url.host == "m.douban.com" and request.url.path == "/movie/subject/37854570/":
+            return httpx.Response(200, text="<html>security verification</html>")
+        if request.url.host == "m.douban.com" and request.url.path == "/rexxar/api/v2/movie/37854570":
+            return httpx.Response(
+                200,
+                json={
+                    "title": "以他人之名",
+                    "intro": "一个关于身份与谎言的故事。",
+                    "genres": ["剧情", "惊悚"],
+                    "countries": ["西班牙"],
+                    "rating": {"value": 7.1},
+                    "durations": ["112分钟"],
+                    "actors": [{"name": "演员甲"}],
+                    "directors": [{"name": "导演甲"}],
+                },
+            )
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="",
+    )
+    item = {
+        "id": 99,
+        "source": "simkl",
+        "format": "movie",
+        "title": "Proxies",
+        "original_title": "Proxies",
+        "english_title": "Proxies",
+        "native_title": "",
+        "search_titles": ["Proxies"],
+        "year": 2026,
+    }
+    assert localizer.enrich_many([item]) == 1
+    localized = localizer.apply([item])[0]
+    assert localized["title"] == "以他人之名"
+    assert localized["overview"] == "一个关于身份与谎言的故事。"
+    assert localized["localization_sources"] == ["douban"]
+
+
+def test_douban_dash_prefix_query_matches_english_subtitle(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+    queries = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_suggest":
+            query = request.url.params["q"]
+            queries.append(query)
+            if query != "Maxton Hall":
+                return httpx.Response(200, json=[])
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "36864592",
+                        "title": "贵族高中：我们之间的鸿沟 第一季",
+                        "sub_title": "Maxton Hall - Die Welt zwischen uns",
+                        "year": "2024",
+                        "type": "movie",
+                    }
+                ],
+            )
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_abstract":
+            return httpx.Response(
+                200,
+                json={
+                    "r": 0,
+                    "subject": {
+                        "subtype": "TV",
+                        "types": ["剧情", "爱情"],
+                        "region": "德国",
+                        "directors": [],
+                        "actors": [],
+                        "rate": "7.5",
+                        "episodes_count": "6",
+                        "duration": "50分钟",
+                    },
+                },
+            )
+        if request.url.host == "m.douban.com" and request.url.path == "/movie/subject/36864592/":
+            return httpx.Response(
+                200,
+                text=(
+                    '<html><head><meta property="og:title" content="贵族高中：我们之间的鸿沟 - 电视剧" /></head>'
+                    '<body><section class="subject-intro"><h2>剧情简介</h2>'
+                    '<div class="bd"><p>一所贵族高中里的青春故事。</p></div></section></body></html>'
+                ),
+            )
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="",
+    )
+    item = {
+        "id": 100,
+        "source": "simkl",
+        "format": "tv",
+        "title": "Maxton Hall - The World Between Us",
+        "original_title": "Maxton Hall - The World Between Us",
+        "english_title": "Maxton Hall - The World Between Us",
+        "native_title": "",
+        "search_titles": ["Maxton Hall - The World Between Us"],
+        "year": 2024,
+    }
+    assert localizer.enrich_many([item]) == 1
+    assert "Maxton Hall" in queries
+    localized = localizer.apply([item])[0]
+    assert localized["title"] == "贵族高中：我们之间的鸿沟 第一季"
+    assert localized["overview"] == "一所贵族高中里的青春故事。"
+
+
 def test_localizer_parallel_batch_completes_large_queue(tmp_path):
     clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
 

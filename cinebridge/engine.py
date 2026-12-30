@@ -17,6 +17,7 @@ from .connectors import (
     DoubanSource,
     GatewaySource,
     JsonSource,
+    ProwlarrSource,
     choose_candidate,
     safe_poster_url,
 )
@@ -80,7 +81,9 @@ class Engine:
         }
 
     def source(self, connection):
-        return {"alist": AlistSource, "json": JsonSource, "gateway": GatewaySource}[connection["kind"]](
+        return {"alist": AlistSource, "json": JsonSource, "gateway": GatewaySource, "prowlarr": ProwlarrSource}[
+            connection["kind"]
+        ](
             connection["config"]
         )
 
@@ -817,6 +820,11 @@ class Engine:
         self.store.recover()
         with contextlib.suppress(Exception):
             self._arm_empty_title_repair()
+        threading.Thread(
+            target=self._warm_mikan_browse,
+            name="cinebridge-mikan-browse-warm",
+            daemon=True,
+        ).start()
         while not self.stop_event.is_set():
             try:
                 self.tick()
@@ -838,3 +846,7 @@ class Engine:
                 self.worker_error = "后台任务出错，下一轮重试"
             self.wake_event.wait(30)
             self.wake_event.clear()
+
+    def _warm_mikan_browse(self):
+        with contextlib.suppress(Exception):
+            self.mikan.browse_season()

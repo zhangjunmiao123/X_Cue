@@ -383,13 +383,47 @@ def parse_mikan_schedule(fragment: str) -> dict[str, list[dict]]:
 
 def parse_mikan_subgroups(text: str) -> list[dict]:
     """Extract release groups and their RSS ids from a Mikan bangumi page."""
+    raw = text or ""
     groups = []
     seen = set()
+    markers = list(
+        re.finditer(
+            r'<div\b[^>]*class="[^"]*subgroup-scroll-top-(\d+)[^"]*"[^>]*>\s*</div>',
+            raw,
+            re.I,
+        )
+    )
+    if markers:
+        for index, marker in enumerate(markers):
+            group_id = marker.group(1)
+            if group_id in seen:
+                continue
+            end = markers[index + 1].start() if index + 1 < len(markers) else len(raw)
+            block = raw[marker.start() : end]
+            name_match = re.search(
+                r'<a\b[^>]*href="/Home/PublishGroup/\d+"[^>]*>(.*?)</a>',
+                block,
+                re.S | re.I,
+            )
+            name = _plain_text(name_match.group(1)) if name_match else ""
+            if not name:
+                continue
+            dates = re.findall(r"\b(\d{4}/\d{2}/\d{2})\s+\d{1,2}:\d{2}\b", block)
+            seen.add(group_id)
+            groups.append(
+                {
+                    "id": group_id,
+                    "name": name,
+                    "updated": max(dates) if dates else "",
+                }
+            )
+        groups.sort(key=lambda item: item["updated"], reverse=True)
+        return groups
     pattern = re.compile(
         r'<div\b[^>]*class="[^"]*subgroup-text[^"]*"[^>]*id="(\d+)"[^>]*>(.*?)</div>',
         re.S | re.I,
     )
-    for match in pattern.finditer(text or ""):
+    for match in pattern.finditer(raw):
         group_id, block = match.group(1), match.group(2)
         if group_id in seen:
             continue
@@ -402,7 +436,7 @@ def parse_mikan_subgroups(text: str) -> list[dict]:
         if not name:
             continue
         seen.add(group_id)
-        groups.append({"id": group_id, "name": name})
+        groups.append({"id": group_id, "name": name, "updated": ""})
     return groups
 
 

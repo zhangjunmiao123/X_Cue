@@ -7,7 +7,7 @@
     <title>X_Cue · 想看电影？X_Cue 一下就好</title>
     <meta name="application-name" content="X_Cue" />
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/style.css?v=0.6.2" />
+    <link rel="stylesheet" href="/static/style.css?v=0.7.0" />
   </head>
   <body>
     <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
@@ -147,6 +147,14 @@
       <div class="dialog-body" id="download-dialog-body"></div>
     </dialog>
 
+    <dialog id="playlist-dialog" class="playlist-dialog" aria-labelledby="playlist-dialog-title">
+      <div class="dialog-head">
+        <div class="dialog-title" id="playlist-dialog-title">我的片单</div>
+        <button type="button" class="icon-close" data-action="close-playlist-dialog" aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-body" id="playlist-dialog-body"></div>
+    </dialog>
+
     <div id="toast" popover="manual" role="status" hidden>
       <span id="toast-text"></span>
       <button id="toast-action" class="toast-button" type="button" hidden></button>
@@ -154,6 +162,6 @@
     </div>
 
     <div id="announcer" class="sr-only" aria-live="polite"></div>
-    <script src="/static/app.js?v=0.6.2" defer></script>
+    <script src="/static/app.js?v=0.7.0" defer></script>
   </body>
 </html>

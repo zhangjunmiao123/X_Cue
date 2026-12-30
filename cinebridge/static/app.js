@@ -20,6 +20,8 @@
   const dialogContent = $("#dialog-content");
   const featuredDialog = $("#featured-detail-dialog");
   const featuredDialogBody = $("#featured-detail-body");
+  const playlistDialog = $("#playlist-dialog");
+  const playlistDialogBody = $("#playlist-dialog-body");
   const downloadDialog = $("#download-dialog");
   const downloadDialogBody = $("#download-dialog-body");
   const modePill = $("#mode-pill");
@@ -208,12 +210,16 @@
     downloadConfirm: null,
     view: "home", // "home" | "setup"
     deck: "featured", // "featured" | "mine"
+    customListId: "",
+    playlistDialogMode: "",
+    playlistPickerItem: null,
     savedPosByDeck: {
       featured: 0, // len >= 8 默认停在第 1 张 (index 0 -> 显示 1 / 8)
       mine: 0,
     },
     mineInitialized: false,
     lastMineLen: -1,
+    lastMineKey: "",
     // 120Hz 连续浮点物理与三段编舞状态
     phys: {
       pos: 0,
@@ -1276,8 +1282,11 @@
       .map((w) => `${w.id}:${w.status}:${w.task_id || ""}:${w.best_magnet ? 1 : 0}`)
       .join("|");
     const srcs = (data.sources || []).map((s) => `${s.id}:${s.enabled}`).join(",");
+    const playlists = (data.playlists || [])
+      .map((p) => `${p.id}:${p.name}:${p.updated}:${(p.items || []).map((item) => item.id).join(",")}`)
+      .join("|");
     const remoteFlag = `${Boolean(data.remote_password_enabled)}:${Boolean(data.is_external_request)}:${data.lan_url || ""}`;
-    return `${data.mode}|${data.has_source}|${data.setup_done}|${remoteFlag}|${drive}|${douban}|${srcs}|${tasks}|${wl}`;
+    return `${data.mode}|${data.has_source}|${data.setup_done}|${remoteFlag}|${drive}|${douban}|${srcs}|${tasks}|${wl}|${playlists}`;
   }
 
   /* ---------- 数据源构建（精选 & 我的片单） ---------- */
@@ -1324,6 +1333,7 @@
 
   const FEATURED_CATEGORY_STORAGE = "x-cue.featured-category";
   const FEATURED_GROUP_STORAGE = "x-cue.featured-group";
+  const CUSTOM_LIST_STORAGE = "x-cue.custom-list";
   const FEATURED_GROUPS_FALLBACK = [
     { id: "movie", name: "电影推荐", source: "simkl", default_category: "movie_trending", target: "movie", theme: "movie" },
     { id: "tv", name: "剧集推荐", source: "simkl", default_category: "tv_trending", target: "tv", theme: "tv" },
@@ -1345,6 +1355,36 @@
     } catch {
       // 本地存储被禁用时仅在本次会话保留主标签选择
     }
+  }
+
+  function saveCustomListId(id) {
+    try {
+      if (id) window.localStorage.setItem(CUSTOM_LIST_STORAGE, id);
+      else window.localStorage.removeItem(CUSTOM_LIST_STORAGE);
+    } catch {
+      // 本地存储不可用时只保留本次会话的片单选择
+    }
+  }
+
+  function customPlaylists() {
+    return Array.isArray(state.data?.playlists) ? state.data.playlists : [];
+  }
+
+  function activeCustomList() {
+    if (!state.customListId) return null;
+    return customPlaylists().find((playlist) => playlist.id === state.customListId) || null;
+  }
+
+  function syncCustomListSelection() {
+    if (state.customListId && !activeCustomList()) {
+      state.customListId = "";
+      saveCustomListId("");
+    }
+  }
+
+  function safePlaylistPoster(value) {
+    const text = String(value || "");
+    return /^\/(?:api|static)\//.test(text) && !text.includes("..") ? text : "";
   }
 
   function featuredGroups() {
@@ -1584,6 +1624,17 @@
               : ""
           }
           <div class="featured-detail-chips">${chips.map((chip) => `<span class="featured-detail-chip">${esc(chip)}</span>`).join("")}</div>
+          <div class="featured-detail-actions">
+            <button
+              type="button"
+              class="ghost btn-sm"
+              data-action="playlist-pick"
+              data-title="${esc(item.title)}"
+              data-year="${esc(item.year || "")}"
+              data-poster="${esc(safePlaylistPoster(item.poster))}"
+              data-query="${esc(item.searchQuery || item.title)}"
+            >＋ 加入片单</button>
+          </div>
           ${
             sourceUrl || doubanUrl || tmdbUrl
               ? `<div class="featured-detail-links">${
@@ -1632,9 +1683,359 @@
     if (featuredDialog?.open) featuredDialog.close();
   }
 
+  function renderPlaylistDialog() {
+    if (!playlistDialog || !playlistDialogBody) return;
+    const titleEl = $("#playlist-dialog-title", playlistDialog);
+    const mode = state.playlistDialogMode || "manage";
+    if (titleEl) titleEl.textContent = mode === "picker" ? "加入片单" : "管理我的片单";
+    const lists = customPlaylists();
+    if (mode === "picker") {
+      const item = state.playlistPickerItem;
+      if (!item) {
+        playlistDialogBody.innerHTML = `<div class="empty-row">请选择要保存的影片。</div>`;
+        return;
+      }
+      const rows = lists
+        .map(
+          (list, index) => `
+            <li class="row-item">
+              <div class="row-main">
+                <div class="row-title">${esc(list.name)}</div>
+                <div class="row-sub"><span class="badge">${(list.items || []).length} 部</span></div>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="primary btn-sm" data-action="playlist-add" data-list-index="${index}">加入</button>
+              </div>
+            </li>`
+        )
+        .join("");
+      playlistDialogBody.innerHTML = `
+        <div class="playlist-picker-target">
+          <span class="playlist-picker-eyebrow">要加入片单的影片</span>
+          <strong>${esc(item.title)}${item.year ? `<span class="num">${esc(item.year)}</span>` : ""}</strong>
+        </div>
+        ${
+          lists.length
+            ? `<ul class="row-list playlist-pick-list">${rows}</ul>`
+            : `<div class="empty-row">还没有自建片单，先在下面新建一个。</div>`
+        }
+        <form id="playlist-create-form" class="playlist-create-form">
+          <label class="playlist-create-label" for="playlist-new-name">新建片单并加入</label>
+          <div class="input-row">
+            <input id="playlist-new-name" class="input" type="text" maxlength="40" placeholder="例如：周末必看" autocomplete="off" />
+            <button type="submit" class="primary btn-sm">新建并加入</button>
+          </div>
+        </form>
+        <div class="playlist-dialog-foot">
+          <button type="button" class="text-link" data-action="open-playlist-manager">管理已有片单 ›</button>
+        </div>`;
+      return;
+    }
+    const manageCards = lists
+      .map((list) => {
+        const entries = (list.items || [])
+          .map(
+            (entry) => `
+              <span class="playlist-manage-item">
+                ${esc(entry.title)}${entry.year ? `<span class="num">${esc(entry.year)}</span>` : ""}
+                <button
+                  type="button"
+                  class="playlist-item-remove"
+                  data-action="playlist-remove-item"
+                  data-list-id="${esc(list.id)}"
+                  data-item-id="${esc(entry.id)}"
+                  aria-label="从片单移除 ${esc(entry.title)}"
+                  title="移除"
+                >×</button>
+              </span>`
+          )
+          .join("");
+        return `
+          <section class="playlist-manage-card">
+            <div class="playlist-manage-head">
+              <input
+                class="input playlist-name-input"
+                type="text"
+                maxlength="40"
+                value="${esc(list.name)}"
+                data-playlist-name="${esc(list.id)}"
+                aria-label="片单名称"
+              />
+              <div class="playlist-manage-actions">
+                <button type="button" class="ghost btn-sm" data-action="playlist-rename" data-list-id="${esc(list.id)}">重命名</button>
+                <button type="button" class="ghost btn-sm" data-action="select-playlist" data-list-id="${esc(list.id)}">查看</button>
+                <button type="button" class="text-link danger" data-action="playlist-delete" data-list-id="${esc(list.id)}">删除</button>
+              </div>
+            </div>
+            <div class="playlist-manage-items">${entries || `<span class="playlist-manage-empty">暂无影片</span>`}</div>
+          </section>`;
+      })
+      .join("");
+    playlistDialogBody.innerHTML = `
+      <p class="playlist-manage-note">自建片单只保存在本机。一部影片可以同时加入多个片单，删除片单不会影响豆瓣或迅雷中的内容。</p>
+      <form id="playlist-create-form" class="playlist-create-form">
+        <label class="playlist-create-label" for="playlist-new-name">新建片单</label>
+        <div class="input-row">
+          <input id="playlist-new-name" class="input" type="text" maxlength="40" placeholder="例如：周末必看" autocomplete="off" />
+          <button type="submit" class="primary btn-sm">新建片单</button>
+        </div>
+      </form>
+      <div class="playlist-manage-list">
+        ${manageCards || `<div class="empty-row">还没有自建片单，先在上面新建一个。</div>`}
+      </div>`;
+  }
+
+  function openPlaylistDialog({ mode = "manage", item = null, focusCreate = false } = {}) {
+    if (!playlistDialog) return;
+    if (state.data?.demo_mode) {
+      showToast("演示模式不支持自建片单，部署到本机后即可使用");
+      return;
+    }
+    state.playlistDialogMode = mode;
+    state.playlistPickerItem = item;
+    renderPlaylistDialog();
+    if (!playlistDialog.open) playlistDialog.showModal();
+    if (focusCreate) {
+      window.setTimeout(() => $("#playlist-new-name", playlistDialog)?.focus(), 50);
+    }
+  }
+
+  function closePlaylistDialog() {
+    if (playlistDialog?.open) playlistDialog.close();
+    state.playlistDialogMode = "";
+    state.playlistPickerItem = null;
+  }
+
+  function rerenderAfterPlaylistChange() {
+    if (state.view === "home" && activeDeckKey() === "mine") {
+      renderHomeView({ animate: false, choreo: "done" });
+    } else {
+      refreshLiveSurfaces();
+    }
+  }
+
+  function selectCustomPlaylist(nextId) {
+    const id = String(nextId || "");
+    if (id && !customPlaylists().some((playlist) => playlist.id === id)) {
+      showToast("片单不存在，可能已在其他页面删除");
+      return;
+    }
+    if (state.deck === "mine" && state.customListId === id && $("#cf-track")) {
+      closePlaylistDialog();
+      return;
+    }
+    const currentItems = currentDeckItems();
+    if (currentItems.length > 0) {
+      const key = activeDeckPositionKey();
+      const round = Math.round(state.phys.pos);
+      state.savedPosByDeck[key] =
+        currentItems.length >= 8
+          ? wrapIndex(round, currentItems.length)
+          : clamp(round, 0, currentItems.length - 1);
+    }
+    state.customListId = id;
+    saveCustomListId(id);
+    state.deck = "mine";
+    closePlaylistDialog();
+    closeFeaturedDetail();
+    if (state.drawerMode) closeDrawer();
+    if (state.view === "home") {
+      renderHomeView({ animate: true, choreo: "switch" });
+    }
+  }
+
+  async function addPlaylistPickerItem(listId, btn) {
+    const item = state.playlistPickerItem;
+    if (!item || !listId) return;
+    const oldText = btn?.textContent || "加入";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "加入中…";
+    }
+    try {
+      await api(`/api/playlists/${encodeURIComponent(listId)}/items`, {
+        method: "POST",
+        body: {
+          title: item.title,
+          year: item.year || null,
+          poster: item.poster || "",
+          query: item.query || item.title,
+        },
+      });
+      await loadState({ silent: true });
+      const target = customPlaylists().find((playlist) => playlist.id === listId);
+      closePlaylistDialog();
+      rerenderAfterPlaylistChange();
+      showToast(`已加入「${target?.name || "片单"}」`);
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "加入片单失败"));
+    } finally {
+      if (btn?.isConnected) {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+  }
+
+  async function submitPlaylistCreate(btn) {
+    const form = btn?.closest("form");
+    const input = form ? $("#playlist-new-name", form) : null;
+    const name = (input?.value || "").trim();
+    if (!name) {
+      showToast("请输入片单名称");
+      input?.focus();
+      return;
+    }
+    const mode = state.playlistDialogMode;
+    const item = state.playlistPickerItem;
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = mode === "picker" ? "创建并加入中…" : "创建中…";
+    try {
+      const created = await api("/api/playlists", { method: "POST", body: { name } });
+      if (mode === "picker" && item) {
+        await api(`/api/playlists/${encodeURIComponent(created.id)}/items`, {
+          method: "POST",
+          body: {
+            title: item.title,
+            year: item.year || null,
+            poster: item.poster || "",
+            query: item.query || item.title,
+          },
+        });
+      }
+      await loadState({ silent: true });
+      if (mode === "picker") {
+        closePlaylistDialog();
+        rerenderAfterPlaylistChange();
+        showToast(`已加入新建片单「${created.name}」`);
+      } else {
+        renderPlaylistDialog();
+        rerenderAfterPlaylistChange();
+        showToast(`已创建片单「${created.name}」`);
+      }
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "创建片单失败"));
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+  }
+
+  async function renameCustomPlaylist(listId, btn) {
+    const input = btn?.closest(".playlist-manage-head")?.querySelector("[data-playlist-name]");
+    const name = (input?.value || "").trim();
+    if (!name) {
+      showToast("请输入片单名称");
+      input?.focus();
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await api(`/api/playlists/${encodeURIComponent(listId)}`, { method: "POST", body: { name } });
+      await loadState({ silent: true });
+      renderPlaylistDialog();
+      rerenderAfterPlaylistChange();
+      showToast("片单已重命名");
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "重命名失败"));
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+  }
+
+  async function deleteCustomPlaylist(listId, btn) {
+    const target = customPlaylists().find((playlist) => playlist.id === listId);
+    if (!target) return;
+    const confirmed = window.confirm(
+      `删除片单「${target.name}」及其中保存的 ${(target.items || []).length} 部影片？不会影响豆瓣或迅雷中的内容。`
+    );
+    if (!confirmed) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/playlists/${encodeURIComponent(listId)}`, { method: "DELETE" });
+      await loadState({ silent: true });
+      renderPlaylistDialog();
+      rerenderAfterPlaylistChange();
+      showToast("片单已删除");
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "删除片单失败"));
+      if (btn.isConnected) btn.disabled = false;
+    }
+  }
+
+  async function removeCustomPlaylistItem(listId, itemId, btn) {
+    btn.disabled = true;
+    try {
+      await api(
+        `/api/playlists/${encodeURIComponent(listId)}/items/${encodeURIComponent(itemId)}`,
+        { method: "DELETE" }
+      );
+      await loadState({ silent: true });
+      renderPlaylistDialog();
+      rerenderAfterPlaylistChange();
+      showToast("已从片单移除");
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "移除失败"));
+      if (btn.isConnected) btn.disabled = false;
+    }
+  }
+
+  function featuredPosterForTitle(title) {
+    const target = cleanMovieTitle(title).toLowerCase();
+    if (!target) return "";
+    for (const category of featuredCategories()) {
+      for (const raw of category.items || []) {
+        const values = [
+          raw.title,
+          raw.search_query,
+          raw.english_title,
+          raw.original_title,
+          raw.native_title,
+        ].map((value) => cleanMovieTitle(value || "").toLowerCase());
+        if (values.includes(target) && safePlaylistPoster(raw.poster)) return raw.poster;
+      }
+    }
+    return "";
+  }
+
+  function buildCustomListDeck(list) {
+    const { byCleanTitle } = taskMaps();
+    return (list.items || []).map((entry) => {
+      const clean = cleanMovieTitle(entry.title);
+      const ck = clean.toLowerCase();
+      const searchQuery = cleanMovieTitle(entry.query || entry.title) || clean;
+      const localMatch = matchLocalPoster(entry.title);
+      const matchedTask = byCleanTitle.get(ck) || byCleanTitle.get(searchQuery.toLowerCase());
+      const inXunlei = state.data?.mode === "xunlei" && matchedTask?.status === "completed";
+      const statusMeta = inXunlei ? "已入库迅雷" : "自建片单";
+      return {
+        key: `custom-${list.id}-${entry.id}`,
+        customListId: list.id,
+        itemId: entry.id,
+        cleanKey: ck,
+        title: entry.title,
+        searchQuery,
+        year: entry.year || null,
+        metaText: entry.year ? `${entry.year} · ${statusMeta}` : statusMeta,
+        statusTone: inXunlei ? "ok" : "",
+        poster:
+          entry.poster ||
+          featuredPosterForTitle(entry.title) ||
+          localMatch?.poster ||
+          makeFallbackPoster(clean, entry.year),
+        paletteKey: localMatch?.paletteKey || "",
+      };
+    });
+  }
+
   function buildMineDeck() {
     const d = state.data;
     if (!d) return [];
+    const selectedList = activeCustomList();
+    if (selectedList) return buildCustomListDeck(selectedList);
     const isXunleiMode = d.mode === "xunlei";
     const items = [];
     const seenTitles = new Set();
@@ -1755,7 +2156,9 @@
   }
 
   function activeDeckPositionKey() {
-    return activeDeckKey() === "mine" ? "mine" : `featured:${state.featuredCategory || "default"}`;
+    return activeDeckKey() === "mine"
+      ? `mine:${state.customListId || "default"}`
+      : `featured:${state.featuredCategory || "default"}`;
   }
 
   function currentDeckItems() {
@@ -1927,6 +2330,11 @@
       return `${category.subtitle} · ${count} 部 · ${stale ? "缓存榜单" : "每日更新"}`;
     }
     if (activeDeckKey() === "mine") {
+      const customList = activeCustomList();
+      if (customList) {
+        const count = (customList.items || []).length;
+        return `${customList.name} · 自建片单 ${count} 部${count ? "" : " · 从精选或搜索加入影片"}`;
+      }
       const wl = d.watchlist || [];
       const wlCount = wl.length;
       if (d.mode === "xunlei") {
@@ -2449,12 +2857,19 @@
   /* ---------- 主舞台视图与手势绑定 ---------- */
 
   function syncMineDefaultIndexIfNeeded() {
+    const mineKey = activeDeckPositionKey();
     const mineLen = buildMineDeck().length;
-    if (!state.mineInitialized || (state.lastMineLen <= 0 && mineLen > 0) || (state.lastMineLen < 8 && mineLen !== state.lastMineLen)) {
-      state.savedPosByDeck.mine = defaultDeckIndex(mineLen);
+    if (
+      state.lastMineKey !== mineKey ||
+      !state.mineInitialized ||
+      (state.lastMineLen <= 0 && mineLen > 0) ||
+      (state.lastMineLen < 8 && mineLen !== state.lastMineLen)
+    ) {
+      state.savedPosByDeck[mineKey] = defaultDeckIndex(mineLen);
       state.mineInitialized = true;
     }
     state.lastMineLen = mineLen;
+    state.lastMineKey = mineKey;
   }
 
   function renderMineEmptyStageHtml() {
@@ -2467,6 +2882,19 @@
           <div class="mine-empty-actions">
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
             <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回精选</button>
+          </div>
+        </div>
+      `;
+    }
+    const customList = activeCustomList();
+    if (customList) {
+      return `
+        <div class="mine-empty-stage">
+          <h2 class="mine-empty-title">「${esc(customList.name)}」还是空的</h2>
+          <p class="mine-empty-desc">在精选详情或搜索结果里点「加入片单」，就能把想看的影片收进这里。</p>
+          <div class="mine-empty-actions">
+            <button type="button" class="primary btn-sm" data-action="switch-deck" data-deck="featured">去精选挑片</button>
+            <button type="button" class="ghost btn-sm" data-action="open-playlist-manager">管理片单</button>
           </div>
         </div>
       `;
@@ -2546,7 +2974,7 @@
           class="featured-genre-select ${activeGenre ? "active" : ""}"
           aria-label="更多类型"
         >
-          <option value="" disabled>更多类型${genres.length ? `（${genres.length}）` : ""}</option>
+          <option value="" disabled ${activeGenre ? "" : "selected"}>更多类型${genres.length ? `（${genres.length}）` : ""}</option>
           ${options}
         </select>
       </label>`;
@@ -2755,6 +3183,13 @@
     loadMikanBrowse().catch(() => {});
   }
 
+  function prewarmMikanBrowse() {
+    if (state.mikanBrowse || state.mikanBrowseLoading || state.mikanBrowseError) return;
+    Promise.resolve(loadMikanBrowse()).then(() => {
+      if (!isMikanActive() && !state.mikanBrowse) state.mikanBrowseError = "";
+    });
+  }
+
   function renderFeaturedEmptyHtml() {
     const error = String(state.featured?.error || "").trim();
     return `
@@ -2805,6 +3240,35 @@
       </aside>`;
   }
 
+  function renderMinePlaylistBarHtml() {
+    const activeId = activeCustomList()?.id || "";
+    const chips = customPlaylists()
+      .map(
+        (playlist) => `
+          <button
+            type="button"
+            class="mine-list-chip ${playlist.id === activeId ? "active" : ""}"
+            data-action="select-playlist"
+            data-list-id="${esc(playlist.id)}"
+            aria-pressed="${playlist.id === activeId}"
+          >${esc(playlist.name)}<span class="num">${(playlist.items || []).length}</span></button>`
+      )
+      .join("");
+    return `
+      <nav class="mine-list-bar" aria-label="我的片单切换">
+        <button
+          type="button"
+          class="mine-list-chip ${activeId ? "" : "active"}"
+          data-action="select-playlist"
+          data-list-id=""
+          aria-pressed="${!activeId}"
+        >豆瓣 / 迅雷</button>
+        ${chips}
+        <button type="button" class="mine-list-chip is-quiet" data-action="open-playlist-manager">管理</button>
+        <button type="button" class="mine-list-chip is-add" data-action="open-playlist-manager" data-create="1">＋ 新建片单</button>
+      </nav>`;
+  }
+
   function renderHomeView({ animate = true, choreo = "intro" } = {}) {
     const d = state.data;
     if (!d) return;
@@ -2831,9 +3295,11 @@
       <section class="cf-viewport" id="cf-viewport" aria-label="${isFeatured ? "精选海报 Cover Flow 舞台" : "电影海报 Cover Flow 舞台"}">
         <div class="cf-track" id="cf-track"></div>
       </section>
-      <button type="button" class="stage-whisper num" id="stage-whisper" data-action="cue-center">${
-        isFeatured ? "点击中心海报搜片" : "点击中心海报搜 4K 片源"
-      }</button>`;
+      ${
+        isFeatured
+          ? ""
+          : `<button type="button" class="stage-whisper num" id="stage-whisper" data-action="cue-center">点击中心海报搜 4K 片源</button>`
+      }`;
 
     contentEl.innerHTML = `
       <div class="home-canvas ${isFeatured ? "is-featured" : ""}" ${isFeatured ? `data-main-group="${esc(activeGroup?.id || "movie")}"` : ""}>
@@ -2850,7 +3316,8 @@
                 <h1 class="hero-title">${esc(heroTitle)}</h1>
                 <p class="hero-sub" id="hero-sub">${esc(computeHeroSubtitle())}</p>
                 ${noticeHtml}
-              </header>`
+              </header>
+              ${renderMinePlaylistBarHtml()}`
         }
 
         ${
@@ -2930,7 +3397,7 @@
     viewport.addEventListener(
       "wheel",
       (e) => {
-        if (state.drawerMode || dialogEl.open) return;
+        if (state.drawerMode || dialogEl.open || playlistDialog?.open) return;
         const dominant = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
         if (Math.abs(dominant) < 1.5) return;
         e.preventDefault();
@@ -2964,7 +3431,7 @@
     );
 
     viewport.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || state.drawerMode || dialogEl.open) return;
+      if (e.button !== 0 || state.drawerMode || dialogEl.open || playlistDialog?.open) return;
       const now = performance.now();
       if (state.phys.wheelSnapTimer) {
         clearTimeout(state.phys.wheelSnapTimer);
@@ -3379,7 +3846,7 @@
               <div class="row-title">${esc(displayTitle)}</div>
               <div class="row-sub">${badges.join("")}</div>
             </div>
-            <div class="row-actions">${primaryBtn}${secondaryBtn}</div>
+            <div class="row-actions">${primaryBtn}${secondaryBtn}<button type="button" class="text-link muted" data-action="playlist-pick" data-title="${esc(cleanMovieTitle(it.title || state.query))}" data-year="${esc(it.year || "")}" data-poster="" data-query="${esc(cleanMovieTitle(it.title || state.query))}">存片单</button></div>
           </li>
         `;
       })
@@ -3481,6 +3948,7 @@
             </div>
             <div class="row-actions">
               <button type="button" class="text-link muted" data-action="focus-on-stage" data-key="wl-${esc(w.id)}" data-wl-id="${esc(w.id)}" data-clean="${esc(clean.toLowerCase())}">舞台定位</button>
+              <button type="button" class="text-link muted" data-action="playlist-pick" data-title="${esc(clean)}" data-year="${esc(w.year || "")}" data-poster="${esc(safePlaylistPoster(w.poster || ""))}" data-query="${esc(clean)}">存片单</button>
               ${watchBtn}
               ${extraBtn}
             </div>
@@ -4626,12 +5094,14 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
                 <label class="field-label" for="src-kind">新增自定义片源</label>
                 <select id="src-kind" class="select">
                   <option value="gateway">云端搜索网关（推荐）</option>
+                  <option value="prowlarr">Prowlarr 聚合（自建，API Key 填访问令牌）</option>
                   <option value="alist">AList / OpenList</option>
                   <option value="json">JSON 订阅清单</option>
                 </select>
                 <input id="src-name" class="input" type="text" placeholder="名称，例如 我的片源" />
                 <input id="src-url" class="input" type="url" placeholder="https://..." required />
-                <input id="src-token" class="input" type="password" placeholder="访问令牌（可选）" />
+                <input id="src-token" class="input" type="password" placeholder="访问令牌（Prowlarr 填 API Key，必填）" />
+                <p class="help">Prowlarr 请填根地址（如 http://192.168.1.2:9696）和 API Key；X_Cue 会通过它的搜索接口聚合你在 Prowlarr 中配置的多个索引器。自建地址可使用局域网 HTTP。</p>
                 <div class="btn-row">
                   <button type="submit" class="primary btn-sm">保存片源</button>
                   <label class="ghost btn-sm" for="import-client-json">导入 client.json</label>
@@ -4752,6 +5222,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     const fp = computeFingerprint(data);
     const changed = fp !== state.lastFingerprint;
     state.data = data;
+    syncCustomListSelection();
     state.lastFingerprint = fp;
     if (changed) {
       state.cachedDiagText = "";
@@ -5047,9 +5518,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     const subgroupOptions = subgroups
       .map(
         (group) =>
-          `<option value="${esc(group.id)}" data-name="${esc(group.name)}" ${
+          `<option value="${esc(group.id)}" data-name="${esc(group.name)}" data-updated="${esc(group.updated || "")}" ${
             selectedSubgroupId === String(group.id) ? "selected" : ""
-          }>${esc(group.name)}</option>`,
+          }>${esc(group.name)}${group.updated ? ` · 最近更新 ${esc(group.updated)}` : ""}</option>`,
       )
       .join("");
     const subgroupPickerHtml = isMikan
@@ -5431,6 +5902,37 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           closeDrawer();
           renderHomeView({ animate: true, choreo: "switch" });
         }
+      } else if (action === "select-playlist") {
+        selectCustomPlaylist(btn.dataset.listId || "");
+      } else if (action === "open-playlist-manager") {
+        openPlaylistDialog({ mode: "manage", focusCreate: btn.dataset.create === "1" });
+      } else if (action === "playlist-pick") {
+        const title = String(btn.dataset.title || "").trim();
+        if (!title) {
+          showToast("没有可保存的影片名称");
+          return;
+        }
+        const year = Number(btn.dataset.year);
+        openPlaylistDialog({
+          mode: "picker",
+          item: {
+            title,
+            year: Number.isInteger(year) && year > 0 ? year : null,
+            poster: safePlaylistPoster(btn.dataset.poster),
+            query: String(btn.dataset.query || title).trim() || title,
+          },
+        });
+      } else if (action === "playlist-add") {
+        const list = customPlaylists()[Number(btn.dataset.listIndex)];
+        if (list) await addPlaylistPickerItem(list.id, btn);
+      } else if (action === "playlist-rename") {
+        await renameCustomPlaylist(btn.dataset.listId || "", btn);
+      } else if (action === "playlist-delete") {
+        await deleteCustomPlaylist(btn.dataset.listId || "", btn);
+      } else if (action === "playlist-remove-item") {
+        await removeCustomPlaylistItem(btn.dataset.listId || "", btn.dataset.itemId || "", btn);
+      } else if (action === "close-playlist-dialog") {
+        closePlaylistDialog();
       } else if (action === "featured-group") {
         const nextGroup = btn.dataset.group || "";
         if (nextGroup && nextGroup !== state.featuredGroup) {
@@ -5524,17 +6026,28 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         const key = btn.dataset.key || "";
         const wlId = btn.dataset.wlId || "";
         const cleanTitle = btn.dataset.clean || "";
-        const mine = buildMineDeck();
-        const idx = mine.findIndex(
+        let mine = buildMineDeck();
+        let idx = mine.findIndex(
           (x) =>
             x.key === key ||
             (wlId && x.wlId === wlId) ||
             (cleanTitle && x.cleanKey === cleanTitle)
         );
+        if (idx < 0 && state.customListId) {
+          state.customListId = "";
+          saveCustomListId("");
+          mine = buildMineDeck();
+          idx = mine.findIndex(
+            (x) =>
+              x.key === key ||
+              (wlId && x.wlId === wlId) ||
+              (cleanTitle && x.cleanKey === cleanTitle)
+          );
+        }
         if (idx >= 0) {
           const switchedDeck = state.deck !== "mine" || !$("#cf-track");
           state.deck = "mine";
-          state.savedPosByDeck.mine = idx;
+          state.savedPosByDeck[activeDeckPositionKey()] = idx;
           closeDrawer();
           if (switchedDeck) {
             renderHomeView({ animate: true, choreo: "switch" });
@@ -6123,7 +6636,11 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
 
   document.addEventListener("submit", async (e) => {
     const form = e.target;
-    if (form.id === "mikan-add-form") {
+    if (form.id === "playlist-create-form") {
+      e.preventDefault();
+      const submitBtn = form.querySelector('[type="submit"]');
+      if (!submitBtn?.disabled) await submitPlaylistCreate(submitBtn);
+    } else if (form.id === "mikan-add-form") {
       e.preventDefault();
       const submitBtn = form.querySelector('[type="submit"]');
       if (submitBtn?.disabled) return;
@@ -6230,6 +6747,11 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       const name = $("#src-name").value.trim() || "默认片源";
       const config = { url };
       if (token) config.token = token;
+      if (kind === "prowlarr" && !token) {
+        showToast("请填写 Prowlarr API Key");
+        $("#src-token")?.focus();
+        return;
+      }
       if (kind === "alist") config.root = "/";
       if (submitBtn) submitBtn.disabled = true;
       try {
@@ -6502,6 +7024,27 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     });
   }
 
+  let playlistDialogDownTarget = null;
+  if (playlistDialog) {
+    playlistDialog.addEventListener("pointerdown", (e) => {
+      playlistDialogDownTarget = e.target;
+    });
+    playlistDialog.addEventListener("click", (e) => {
+      if (e.target === playlistDialog && playlistDialogDownTarget === playlistDialog) {
+        closePlaylistDialog();
+      }
+      playlistDialogDownTarget = null;
+    });
+    playlistDialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closePlaylistDialog();
+    });
+    playlistDialog.addEventListener("close", () => {
+      state.playlistDialogMode = "";
+      state.playlistPickerItem = null;
+    });
+  }
+
   openSettingsBtn.addEventListener("click", () => openSettingsDialog());
   modePill.addEventListener("click", () => openSettingsDialog());
 
@@ -6547,9 +7090,11 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     try {
       state.featuredCategory = window.localStorage.getItem(FEATURED_CATEGORY_STORAGE) || "";
       state.featuredGroup = window.localStorage.getItem(FEATURED_GROUP_STORAGE) || "";
+      state.customListId = window.localStorage.getItem(CUSTOM_LIST_STORAGE) || "";
     } catch {
       state.featuredCategory = "";
       state.featuredGroup = "";
+      state.customListId = "";
     }
     try {
       await loadState({ silent: false });
@@ -6571,6 +7116,11 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         loadXunleiRemoteTasks({ silent: true }).catch(() => {});
       }
     }, 6000);
+    window.setTimeout(() => {
+      if (state.view === "home" && state.data && !state.data.demo_mode) {
+        prewarmMikanBrowse();
+      }
+    }, 1000);
   }
 
   boot();

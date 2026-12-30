@@ -3381,6 +3381,225 @@ dialog > #toast {
   line-height: 1.55;
 }
 
+.featured-detail-actions {
+  margin-top: 11px;
+  display: flex;
+  justify-content: flex-start;
+}
+
+/* ---------- 自建片单 ---------- */
+
+.mine-list-bar {
+  position: relative;
+  z-index: 20;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(100%, 1080px);
+  padding: 2px 4px 5px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.mine-list-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.mine-list-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12.5px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.mine-list-chip:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+
+.mine-list-chip.active {
+  border-color: rgba(255, 255, 255, 0.8);
+  background: rgba(255, 255, 255, 0.9);
+  color: #131317;
+  font-weight: 600;
+}
+
+.mine-list-chip .num {
+  font-size: 11px;
+  opacity: 0.62;
+}
+
+.mine-list-chip.is-quiet {
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.mine-list-chip.is-add {
+  border-style: dashed;
+  color: #ffd48a;
+}
+
+.playlist-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.playlist-dialog .dialog-body {
+  padding: 14px 24px 24px;
+}
+
+.playlist-picker-target {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 13px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.playlist-picker-eyebrow {
+  color: rgba(255, 255, 255, 0.46);
+  font-size: 11.5px;
+}
+
+.playlist-picker-target strong {
+  color: var(--ink-strong);
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.playlist-picker-target strong .num {
+  margin-left: 7px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.playlist-pick-list {
+  margin-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.playlist-create-form {
+  margin-top: 16px;
+  padding-top: 15px;
+  border-top: 1px solid var(--divider);
+}
+
+.playlist-create-label {
+  display: block;
+  margin-bottom: 9px;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 12.5px;
+}
+
+.playlist-dialog-foot {
+  margin-top: 13px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.playlist-manage-note {
+  margin: 4px 0 0;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.playlist-manage-card {
+  margin-top: 13px;
+  padding: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.playlist-manage-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.playlist-name-input {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.playlist-manage-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.playlist-manage-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 11px;
+}
+
+.playlist-manage-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 6px 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.playlist-manage-item .num {
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 11px;
+}
+
+.playlist-item-remove {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.playlist-item-remove:hover {
+  background: rgba(255, 95, 87, 0.24);
+  color: #fff;
+}
+
+.playlist-manage-empty {
+  color: rgba(255, 255, 255, 0.35);
+  font-size: 12px;
+}
+
 /* ---------- Mikan 追番抽屉 ---------- */
 
 #open-mikan-btn.has-attention {
@@ -3821,8 +4040,23 @@ dialog > #toast {
   }
 
   .featured-detail-chips,
-  .featured-detail-links {
+  .featured-detail-links,
+  .featured-detail-actions {
     justify-content: center;
+  }
+
+  .playlist-dialog .dialog-body {
+    padding: 12px 16px 20px;
+  }
+
+  .playlist-manage-card {
+    padding: 11px;
+  }
+
+  .mine-list-bar {
+    width: 100%;
+    padding-left: 0;
+    padding-right: 0;
   }
 
   .featured-detail-facts {

@@ -168,3 +168,92 @@ def test_builtin_gateway_failover_and_fake_ip_proxy_fallback(monkeypatch):
     res2 = src2.search("星际穿越")
     assert len(res2) == 1 and res2[0]["title"] == "Interstellar"
     assert proxy_calls and proxy_calls[0][0] == "proxy"
+
+
+def test_prowlarr_kind_and_engine(tmp_path):
+    store = Store(tmp_path)
+    c = store.save_connection(
+        {
+            "name": "Prowlarr",
+            "kind": "prowlarr",
+            "config": {"url": "http://192.168.1.2:9696", "token": "prowlarr-api-key"},
+        }
+    )
+    assert c["has_token"] is True
+    assert "prowlarr-api-key" not in json.dumps(c)
+    adapter = Engine(store).source(store.connection(c["id"], private=True))
+    assert type(adapter).__name__ == "ProwlarrSource"
+    adapter.http.close()
+
+
+def test_prowlarr_search_magnet_and_hash_resolve():
+    assert hasattr(connectors, "ProwlarrSource")
+
+    def handle(r):
+        assert r.url.path == "/api/v1/search"
+        assert r.url.host == "prowlarr.local"
+        assert r.headers["X-Api-Key"] == "prowlarr-api-key"
+        assert r.url.params["query"] == "Dune"
+        assert r.url.params["type"] == "search"
+        assert r.url.params["limit"] == "100"
+        assert r.url.params["offset"] == "0"
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "Dune.Part.Two.2024.2160p.WEB-DL.H265",
+                        "size": 123456789,
+                        "guid": "release-guid-1",
+                        "magnetUrl": "magnet:?xt=urn:btih:" + "b" * 40,
+                    },
+                    {
+                        "title": "Dune.2021.1080p.BluRay",
+                        "size": 987654321,
+                        "guid": "release-guid-2",
+                        "infoHash": "c" * 40,
+                    },
+                    {"title": "Dune.Without.Magnet.2024", "guid": "release-guid-3"},
+                ]
+            },
+        )
+
+    src = connectors.ProwlarrSource(
+        {"url": "http://prowlarr.local:9696/api/v1", "token": "prowlarr-api-key"},
+        httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    result = src.search("Dune")
+    assert len(result) == 2
+    assert result[0]["title"] == "Dune Part Two"
+    assert result[0]["year"] == 2024
+    assert result[0]["resolution"] == 2160
+    assert result[0]["size"] == 123456789
+    assert result[0]["format"] == "torrent"
+    assert result[0]["ref"] == "release-guid-1"
+    assert src.resolve(result[0]).endswith("b" * 40)
+    assert result[1]["ref"] == "release-guid-2"
+    assert "btih:" + "c" * 40 in src.resolve(result[1])
+
+
+def test_prowlarr_error_is_sanitized_and_config_is_strict(tmp_path):
+    import pytest
+
+    src = connectors.ProwlarrSource(
+        {"url": "http://prowlarr.local:9696", "token": "bad"},
+        httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(401, text="secret upstream detail"))
+        ),
+    )
+    with pytest.raises(ValueError) as err:
+        src.search("Test")
+    assert "API Key" in str(err.value)
+    assert "secret upstream" not in str(err.value)
+
+    store = Store(tmp_path)
+    for config in (
+        {"url": "http://prowlarr.local:9696?token=oops", "token": "key"},
+        {"url": "http://prowlarr.local:9696", "token": "key", "root": "/private"},
+        {"url": "http://prowlarr.local:9696", "token": ""},
+    ):
+        with pytest.raises(ValueError):
+            store.save_connection({"name": "Prowlarr", "kind": "prowlarr", "config": config})

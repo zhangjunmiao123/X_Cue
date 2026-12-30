@@ -17,6 +17,7 @@ from cinebridge.core import Store
 from cinebridge.featured import (
     ANILIST_GENRES,
     FEATURED_LIMIT,
+    FEATURED_TOP_LIMIT,
     AniListFeatured,
     FeaturedHub,
     SIMKL_MOVIE_GENRES,
@@ -230,7 +231,7 @@ def test_anilist_keeps_stale_cache_and_backs_off_on_failure(tmp_path):
     assert calls["value"] == after_failure
 
 
-def test_simkl_movie_tv_new_top_and_genre_categories(tmp_path):
+def test_simkl_movie_tv_fixed_top_and_genre_categories(tmp_path):
     clock = Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH))
     requested_paths = []
 
@@ -295,25 +296,26 @@ def test_simkl_movie_tv_new_top_and_genre_categories(tmp_path):
     payload = source.get_payload()
     assert [category["id"] for category in payload["categories"]] == [
         "movie_trending",
-        "movie_new",
+        "movie_anticipated",
         "movie_top",
         *[_genre_category_id("movie", slug) for slug, _ in SIMKL_MOVIE_GENRES],
         "tv_trending",
-        "tv_new",
+        "tv_popular",
         "tv_top",
         *[_genre_category_id("tv", slug) for slug, _ in SIMKL_TV_GENRES],
     ]
+    assert "/movies/all/popular-today/" in requested_paths
+    assert "/movies/new/most-anticipated/" in requested_paths
     assert "/movies/all/top-rated/all-years/" in requested_paths
-    assert "/tv/premieres/new/" in requested_paths
+    assert "/tv/all/popular-today/" in requested_paths
+    assert "/tv/all/popular/all-years/" in requested_paths
     assert "/movies/action/" in requested_paths
     first = payload["categories"][0]["items"][0]
-    assert first["title"] == "Film One"
-    assert first["search_query"] == "Film One"
-    assert first["poster"] == "/api/featured/image/simkl/poster/11/filmone"
-    assert first["banner"] == "/api/featured/image/simkl/fanart/22/filmone"
-    assert first["overview"] == "Film One overview"
-    assert first["year"] == 2026
-    assert first["rating"] == 8.5
+    assert first["title"] == "Site 1"
+    assert first["search_query"] == "Site 1"
+    assert first["poster"].startswith("/api/featured/image/simkl/poster/11/abc1")
+    assert first["overview"] == ""
+    assert first["rating"] == 8.1
     site_item = payload["categories"][2]["items"][0]
     assert site_item["title"] == "Site 1"
     assert site_item["search_query"] == "Site 1"
@@ -508,7 +510,7 @@ def test_frontend_contains_featured_and_mikan_surfaces():
     assert "nth-child(n + 7)" not in css
 
 
-def test_featured_limit_is_fifty_for_anilist_and_simkl_site(tmp_path):
+def test_featured_top_boards_use_100_and_genres_50(tmp_path):
     clock = Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH))
     per_pages = []
 
@@ -516,7 +518,9 @@ def test_featured_limit_is_fifty_for_anilist_and_simkl_site(tmp_path):
         query = json.loads(request.content.decode("utf-8"))["query"]
         match = re.search(r"perPage: (\d+)", query)
         per_pages.append(int(match.group(1)))
-        rows = [_media(1000 + index, f"Show {index}") for index in range(60)]
+        page = int(re.search(r"Page\(page: (\d+)", query).group(1))
+        start = 1000 + (page - 1) * 50
+        rows = [_media(start + index, f"Show {start + index}") for index in range(50)]
         return httpx.Response(200, json={"data": {"Page": {"media": rows}}})
 
     anilist = AniListFeatured(
@@ -526,9 +530,16 @@ def test_featured_limit_is_fifty_for_anilist_and_simkl_site(tmp_path):
     )
     payload = anilist.get_payload()
     assert len(payload["categories"]) == 3 + len(ANILIST_GENRES)
-    assert all(len(category["items"]) == FEATURED_LIMIT for category in payload["categories"])
+    assert FEATURED_TOP_LIMIT == 100
+    assert all(len(category["items"]) == FEATURED_TOP_LIMIT for category in payload["categories"][:3])
+    assert all(len(category["items"]) == FEATURED_LIMIT for category in payload["categories"][3:])
     assert all(value == FEATURED_LIMIT for value in per_pages)
-    assert all(f"TOP {FEATURED_LIMIT}" in category["board_title"] for category in payload["categories"])
+    assert all(
+        f"TOP {FEATURED_TOP_LIMIT}" in category["board_title"] for category in payload["categories"][:3]
+    )
+    assert all(
+        f"TOP {FEATURED_LIMIT}" in category["board_title"] for category in payload["categories"][3:]
+    )
 
     cards = "".join(
         f"""
@@ -539,10 +550,14 @@ def test_featured_limit_is_fifty_for_anilist_and_simkl_site(tmp_path):
             </a>
           </div><div class="SimklTVPosterAltText">Site {index}</div></td></tr>
         </table>"""
-        for index in range(1, 61)
+        for index in range(1, 121)
     )
     client = httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, text=cards))
     )
     items = SimklFeatured._fetch_simkl_site_items(client, "/movies/new/new/", "movie")
     assert len(items) == FEATURED_LIMIT
+    top_items = SimklFeatured._fetch_simkl_site_items(
+        client, "/movies/new/most-anticipated/", "movie", limit=FEATURED_TOP_LIMIT
+    )
+    assert len(top_items) == FEATURED_TOP_LIMIT
