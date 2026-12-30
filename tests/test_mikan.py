@@ -660,6 +660,10 @@ def test_mikan_embed_redesigns_page_without_upstream_css_js_or_ads():
     assert "/Download/ep1.torrent" not in rendered
     assert "https://keepshare.example/play" not in rendered
     assert "复制磁链" in rendered
+    assert "复制选中磁链" in rendered
+    assert 'data-group-copy="1"' in rendered
+    assert 'class="mk-check"' in rendered
+    assert 'data-episode-magnet="magnet:?xt=urn:btih:abc"' in rendered
     assert "https://mikanime.tv/Home/Episode/ep1" in rendered
     assert 'target="_blank"' in rendered
     assert "/api/mikan/image/images/Bangumi/candy.jpg" in rendered

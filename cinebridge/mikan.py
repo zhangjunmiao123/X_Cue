@@ -1107,9 +1107,16 @@ def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
                 meta_bits.append(f'<span class="mk-size">{esc(row["size"])}</span>')
             if row["updated"]:
                 meta_bits.append(f'<span>{esc(row["updated"])}</span>')
+            checkbox_html = (
+                f'<input type="checkbox" class="mk-check" data-episode-magnet="{esc(row["magnet"])}" '
+                f'aria-label="选择 {esc(row["title"])}" />'
+                if row["magnet"]
+                else ""
+            )
             episode_rows.append(
                 '<article class="mk-episode">'
-                f'<div class="mk-episode-main">{title_html}<div class="mk-episode-meta">{"".join(meta_bits)}</div></div>'
+                f'<div class="mk-episode-main"><div class="mk-episode-head">{checkbox_html}{title_html}</div>'
+                f'<div class="mk-episode-meta">{"".join(meta_bits)}</div></div>'
                 f'<div class="mk-episode-actions">{"".join(actions)}</div>'
                 "</article>"
             )
@@ -1118,6 +1125,7 @@ def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
         group_cards.append(
             '<details class="mk-group" open>'
             f'<summary><span class="mk-group-name">{esc(group["name"])}</span>'
+            '<button type="button" class="mk-copy-selected" data-group-copy="1">复制选中磁链</button>'
             f'<span class="mk-group-meta">{esc(group_meta)}</span>'
             f'<span class="mk-caret" aria-hidden="true">›</span></summary>'
             f'<div class="mk-group-body">'
@@ -1194,6 +1202,9 @@ button{font:inherit}
 .mk-group summary:hover{background:rgba(125,211,199,.08)}
 .mk-group[open] summary{background:linear-gradient(90deg,rgba(125,211,199,.1),rgba(125,211,199,.03));border-bottom:1px solid rgba(125,211,199,.1)}
 .mk-group-name{font-size:14px;font-weight:600;color:#fffaf3}
+.mk-copy-selected{appearance:none;flex:none;margin-left:2px;padding:4px 9px;border:1px solid rgba(255,212,138,.18);border-radius:8px;background:rgba(255,212,138,.055);color:rgba(255,212,138,.86);font-size:10.5px;line-height:1.5;white-space:nowrap;cursor:pointer;transition:color .16s ease,background .16s ease,border-color .16s ease}
+.mk-copy-selected:hover{color:#ffd48a;background:rgba(255,212,138,.12);border-color:rgba(255,212,138,.32)}
+.mk-copy-selected.is-done{color:var(--mint);border-color:rgba(125,211,199,.3);background:rgba(125,211,199,.08)}
 .mk-group-meta{margin-left:auto;font-size:11.5px;color:var(--muted)}
 .mk-caret{font-size:18px;line-height:1;color:rgba(255,255,255,.35);transition:transform .18s ease,color .18s ease}
 .mk-group[open] .mk-caret{transform:rotate(90deg);color:var(--gold)}
@@ -1205,6 +1216,8 @@ button{font:inherit}
 .mk-episode{display:grid;grid-template-columns:minmax(0,1fr) minmax(76px,auto);align-items:center;gap:16px;padding:12px 10px;border-top:1px solid rgba(255,255,255,.055)}
 .mk-episode:first-child{border-top:0}
 .mk-episode-main{min-width:0;flex:1 1 auto}
+.mk-episode-head{display:flex;align-items:flex-start;gap:9px}
+.mk-check{flex:none;width:14px;height:14px;margin:3px 0 0;accent-color:var(--gold);cursor:pointer}
 .mk-episode-title{display:block;color:rgba(255,255,255,.86);font-size:12.5px;line-height:1.55;overflow-wrap:anywhere;transition:color .16s ease}
 a.mk-episode-title:hover{color:var(--gold)}
 .mk-episode-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px;font-size:10.5px;color:rgba(255,255,255,.36)}
@@ -1223,19 +1236,16 @@ a.mk-episode-title:hover{color:var(--gold)}
 """
     script = """
 (() => {
-  document.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-magnet]");
-    if (!button) return;
-    const magnet = button.getAttribute("data-magnet") || "";
-    if (!magnet) return;
+  async function copyText(text) {
+    if (!text) return false;
     let copied = false;
     try {
-      await navigator.clipboard.writeText(magnet);
+      await navigator.clipboard.writeText(text);
       copied = true;
     } catch (error) {}
     if (!copied) {
       const area = document.createElement("textarea");
-      area.value = magnet;
+      area.value = text;
       area.setAttribute("readonly", "");
       area.style.position = "fixed";
       area.style.opacity = "0";
@@ -1244,16 +1254,43 @@ a.mk-episode-title:hover{color:var(--gold)}
       try { copied = document.execCommand("copy"); } catch (error) {}
       area.remove();
     }
-    if (button.dataset.busy === "1") return;
+    return copied;
+  }
+  function flash(button, label, ok) {
+    if (!button || button.dataset.busy === "1") return;
     button.dataset.busy = "1";
     const original = button.textContent;
-    button.textContent = copied ? "已复制" : "复制失败";
-    button.classList.toggle("is-done", copied);
+    button.textContent = label;
+    button.classList.toggle("is-done", ok);
     setTimeout(() => {
       button.textContent = original;
       button.classList.remove("is-done");
       delete button.dataset.busy;
     }, 1400);
+  }
+  document.addEventListener("click", async (event) => {
+    const groupButton = event.target.closest("[data-group-copy]");
+    if (groupButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      const group = groupButton.closest(".mk-group");
+      const magnets = [...(group?.querySelectorAll(".mk-check:checked") || [])]
+        .map((input) => input.getAttribute("data-episode-magnet") || "")
+        .filter(Boolean);
+      if (!magnets.length) {
+        flash(groupButton, "未选择资源", false);
+        return;
+      }
+      const copied = await copyText(magnets.join("\\n"));
+      flash(groupButton, copied ? `已复制 ${magnets.length} 条` : "复制失败", copied);
+      return;
+    }
+    const button = event.target.closest("button[data-magnet]");
+    if (!button) return;
+    const magnet = button.getAttribute("data-magnet") || "";
+    if (!magnet) return;
+    const copied = await copyText(magnet);
+    flash(button, copied ? "已复制" : "复制失败", copied);
   });
 })();
 """
