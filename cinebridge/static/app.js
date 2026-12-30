@@ -1672,32 +1672,23 @@
         `<span class="featured-fact-rating"><em>TMDB</em><b>★ ${Number(item.tmdbRating).toFixed(1)}</b>${votes}</span>`
       );
     }
-    if (item.durationMinutes) {
-      pushPrimary(`${item.durationMinutes} 分钟${item.group === "movie" ? "" : "/集"}`);
-    } else if (item.episodesTotal) {
-      pushPrimary(`${item.episodesTotal} 集`);
-    }
     if (!primary.length) {
       if (item.formatLabel) pushPrimary(item.formatLabel);
       if (item.statusLabel && item.formatLabel !== "电影") pushPrimary(item.statusLabel);
       if (item.studio) pushPrimary(item.studio);
     }
     const isAnime = item.group === "anime" || item.kindLabel === "动画" || item.format === "anime";
-    const credits = [];
     if (!isAnime) {
       if (item.directors?.length) {
-        credits.push(`<span><em>导演</em>${esc(item.directors.slice(0, 2).join(" / "))}</span>`);
+        primary.push(`<span><em>导演</em>${esc(item.directors.slice(0, 2).join(" / "))}</span>`);
       }
       if (item.actors?.length) {
-        credits.push(
-          `<span class="featured-fact-cast"><em>主演</em>${esc(item.actors.slice(0, 3).join(" / "))}</span>`
+        primary.push(
+          `<span class="featured-fact-cast"><em>主演</em>${esc(item.actors.slice(0, 2).join(" / "))}</span>`
         );
       }
     }
-    const creditsLine = isAnime
-      ? ""
-      : `<span class="featured-facts-line featured-facts-credits">${credits.join("")}</span>`;
-    return `<span class="featured-facts-line featured-facts-primary">${primary.join("")}</span>${creditsLine}`;
+    return `<span class="featured-facts-line featured-facts-primary">${primary.join("")}</span>`;
   }
 
   function featuredDetailFacts(item) {
@@ -1743,15 +1734,22 @@
     if (item.statusTone === "ok") chips.push("已入库迅雷");
     else if (item.statusTone === "blue") chips.push("正在入库迅雷");
     const summaryParts = [];
-    if (item.year) summaryParts.push(`<span class="fd-summary-item fd-summary-year">${esc(item.year)}</span>`);
-    if (item.genreLabels?.length) summaryParts.push(`<span class="fd-summary-item fd-summary-genre">${esc(item.genreLabels.join(" / "))}</span>`);
+    const summaryPrimary = [];
+    const summaryCredits = [];
+    if (item.year) summaryPrimary.push(`<span class="fd-summary-item fd-summary-year">${esc(item.year)}</span>`);
+    if (item.genreLabels?.length) summaryPrimary.push(`<span class="fd-summary-item fd-summary-genre">${esc(item.genreLabels.join(" / "))}</span>`);
     if (item.tmdbRating) {
       const votes = item.tmdbVotes ? `<small>${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分</small>` : "";
-      summaryParts.push(`<span class="fd-summary-item fd-summary-rating"><em>TMDB</em><b>★ ${Number(item.tmdbRating).toFixed(1)}</b>${votes}</span>`);
+      summaryPrimary.push(`<span class="fd-summary-item fd-summary-rating"><em>TMDB</em><b>★ ${Number(item.tmdbRating).toFixed(1)}</b>${votes}</span>`);
     }
-    if (item.directors?.length) summaryParts.push(`<span class="fd-summary-item"><em>导演</em>${esc(item.directors.slice(0, 3).join(" / "))}</span>`);
-    if (item.actors?.length) summaryParts.push(`<span class="fd-summary-item fd-summary-cast"><em>主演</em>${esc(item.actors.slice(0, 6).join(" / "))}</span>`);
-    if (item.durationMinutes) summaryParts.push(`<span class="fd-summary-item fd-summary-duration">${esc(item.durationMinutes)} 分钟</span>`);
+    if (item.durationMinutes) summaryPrimary.push(`<span class="fd-summary-item fd-summary-duration">${esc(item.durationMinutes)} 分钟${item.group === "movie" ? "" : "/集"}</span>`);
+    const detailIsAnime = item.group === "anime" || item.kindLabel === "动画" || item.format === "anime";
+    if (!detailIsAnime) {
+      if (item.directors?.length) summaryCredits.push(`<span class="fd-summary-item"><em>导演</em>${esc(item.directors.slice(0, 3).join(" / "))}</span>`);
+      if (item.actors?.length) summaryCredits.push(`<span class="fd-summary-item fd-summary-cast"><em>主演</em>${esc(item.actors.slice(0, 5).join(" / "))}</span>`);
+    }
+    if (summaryPrimary.length) summaryParts.push(`<div class="fd-summary-row">${summaryPrimary.join("")}</div>`);
+    if (summaryCredits.length) summaryParts.push(`<div class="fd-summary-row fd-summary-credits">${summaryCredits.join("")}</div>`);
     const localizerNames = (item.localizationSources || []).map((source) =>
       source === "douban" ? "豆瓣" : source === "mikan" ? "Mikan" : source === "tmdb" ? "TMDB" : source
     );

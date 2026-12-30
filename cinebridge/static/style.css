@@ -2493,7 +2493,7 @@ dialog > #toast {
 .featured-synopsis-wrap {
   --synopsis-lines: 4;
   width: min(860px, 94%);
-  height: 146px;
+  height: 128px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2530,7 +2530,7 @@ dialog > #toast {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 0;
   color: rgba(255, 255, 255, 0.78);
   font-size: 12px;
   line-height: 1.35;
@@ -2552,24 +2552,6 @@ dialog > #toast {
 
 .featured-facts-primary > span {
   flex: none;
-}
-
-.featured-facts-credits {
-  min-height: 16px;
-  color: rgba(255, 255, 255, 0.52);
-  font-size: 11px;
-  line-height: 1.35;
-}
-
-.featured-facts-credits > span {
-  flex: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.featured-facts-credits .featured-fact-cast {
-  flex: 0 1 auto;
-  min-width: 0;
 }
 
 .featured-facts em {
@@ -3499,21 +3481,22 @@ dialog > #toast {
 
 .featured-detail-summary {
   display: flex;
-  align-items: center;
-  flex-wrap: nowrap;
+  flex-direction: column;
+  align-items: stretch;
   gap: 7px;
   margin: 18px 0 0;
   padding: 8px 10px;
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 15px;
   background: rgba(255, 255, 255, 0.04);
-  overflow-x: auto;
-  scrollbar-width: none;
-  white-space: nowrap;
 }
 
-.featured-detail-summary::-webkit-scrollbar {
-  display: none;
+.fd-summary-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .fd-summary-item {
@@ -3560,9 +3543,16 @@ dialog > #toast {
 }
 
 .fd-summary-cast {
-  max-width: 380px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.fd-summary-credits .fd-summary-item {
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.64);
 }
 
 .featured-detail-synopsis h3 {
@@ -4264,14 +4254,14 @@ dialog > #toast {
 @media (min-height: 1000px) and (min-width: 641px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 5;
-    height: 163px;
+    height: 148px;
   }
 }
 
 @media (max-height: 800px) and (min-width: 981px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 3;
-    height: 124px;
+    height: 109px;
   }
 
   .featured-synopsis {
