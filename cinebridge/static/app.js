@@ -7,6 +7,8 @@
   const tabFeatured = $("#tab-featured");
   const tabMine = $("#tab-mine");
   const mineCountEl = $("#mine-count");
+  const openMikanBtn = $("#open-mikan-btn");
+  const mikanCountEl = $("#mikan-count");
   const openSheetBtn = $("#open-sheet-btn");
   const openSheetLabel = $("#open-sheet-label");
   const searchForm = $("#search-form");
@@ -262,6 +264,9 @@
 
   const state = {
     data: null,
+    featured: null,
+    featuredCategory: "",
+    featuredLoading: null,
     view: "home", // "home" | "setup"
     deck: "featured", // "featured" | "mine"
     savedPosByDeck: {
@@ -1336,7 +1341,7 @@
     return `${data.mode}|${data.has_source}|${data.setup_done}|${remoteFlag}|${drive}|${douban}|${srcs}|${tasks}|${wl}`;
   }
 
-  /* ---------- 数据源构建（4K 精选 & 我的片单） ---------- */
+  /* ---------- 数据源构建（精选 & 我的片单） ---------- */
 
   function matchLocalPoster(title) {
     const s = String(title || "");
@@ -1378,33 +1383,141 @@
     return { byId, byHash, byCleanTitle };
   }
 
+  const FEATURED_CATEGORY_STORAGE = "x-cue.featured-category";
+
+  function saveFeaturedCategory(id) {
+    try {
+      window.localStorage.setItem(FEATURED_CATEGORY_STORAGE, id);
+    } catch {
+      // 本地存储被禁用时仅在本次会话保留分类选择
+    }
+  }
+
+  function formatFeaturedAirTime(ts) {
+    if (!ts) return "";
+    const date = new Date(Number(ts) * 1000);
+    if (Number.isNaN(date.getTime())) return "";
+    const now = new Date();
+    const dayStart = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+    const dayDiff = Math.round((dayStart(date) - dayStart(now)) / 86400000);
+    const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+    if (dayDiff === 0) return `今天 ${time}`;
+    if (dayDiff === 1) return `明天 ${time}`;
+    return `${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")} ${time}`;
+  }
+
+  function localFeaturedCategory() {
+    return {
+      id: "editors",
+      name: "电影精选",
+      group: "movie",
+      kind: "ranking",
+      subtitle: "本地编辑片单 · 不随每日更新",
+      board_title: "电影精选",
+      eyebrow: "LOCAL EDITORS",
+      source: "local",
+      items: FEATURED_FILMS.map((film, index) => ({
+        id: film.key,
+        title: film.title,
+        search_query: film.searchQuery,
+        year: film.year,
+        rank: index + 1,
+        format_label: "电影",
+        rating: null,
+        poster: film.poster,
+        banner: "",
+        paletteKey: film.paletteKey,
+        meta_text: `${film.year} · 电影`,
+        overview: film.spec,
+        source: "local",
+      })),
+    };
+  }
+
+  function featuredCategories() {
+    const remote = Array.isArray(state.featured?.categories)
+      ? state.featured.categories.filter((category) => category?.id && Array.isArray(category.items) && category.items.length)
+      : [];
+    return [...remote, localFeaturedCategory()];
+  }
+
+  function syncFeaturedCategory() {
+    const categories = featuredCategories();
+    const ids = categories.map((category) => category.id);
+    if (!ids.length) {
+      state.featuredCategory = "";
+      return;
+    }
+    if (!ids.includes(state.featuredCategory)) {
+      state.featuredCategory = ids.includes("anime_season") ? "anime_season" : ids[0];
+    }
+  }
+
+  function activeFeaturedCategory() {
+    syncFeaturedCategory();
+    return featuredCategories().find((category) => category.id === state.featuredCategory) || localFeaturedCategory();
+  }
+
+  function featuredBaseMeta(raw, isSchedule) {
+    if (raw.meta_text) return raw.meta_text;
+    if (isSchedule) {
+      const episode = raw.episode ? `第${raw.episode}话 · ` : "";
+      const airing = formatFeaturedAirTime(raw.airing_at);
+      const rating = raw.rating ? ` · ★ ${Number(raw.rating).toFixed(1)}` : "";
+      return `${episode}${airing}${rating}`.trim();
+    }
+    const parts = [];
+    if (raw.year) parts.push(String(raw.year));
+    if (raw.format_label) parts.push(raw.format_label);
+    if (raw.rating) parts.push(`★ ${Number(raw.rating).toFixed(1)}`);
+    return parts.join(" · ");
+  }
+
   function buildFeaturedDeck() {
     const isXunleiMode = state.data?.mode === "xunlei";
     const { byCleanTitle } = taskMaps();
-    return FEATURED_FILMS.map((f) => {
-      const matchedTask = isXunleiMode ? byCleanTitle.get(cleanMovieTitle(f.title).toLowerCase()) : null;
+    const category = activeFeaturedCategory();
+    const isSchedule = category.kind === "schedule";
+    return (category.items || []).map((raw, index) => {
+      const title = String(raw.title || raw.search_query || "").trim();
+      const original = String(raw.original_title || "").trim();
+      const baseMeta = featuredBaseMeta(raw, isSchedule);
+      let matchedTask = byCleanTitle.get(cleanMovieTitle(title).toLowerCase()) || null;
+      if (!matchedTask && original) {
+        matchedTask = byCleanTitle.get(cleanMovieTitle(original).toLowerCase()) || null;
+      }
       let statusTone = "";
-      let metaText = `${f.year} · ${f.spec}`;
+      let metaText = baseMeta;
       if (isXunleiMode && matchedTask?.status === "completed") {
         statusTone = "ok";
-        metaText = `${f.year} · 已入库迅雷`;
+        metaText = baseMeta ? `${baseMeta} · 已入库迅雷` : "已入库迅雷";
       } else if (
         isXunleiMode &&
         matchedTask &&
         ["queued", "submitted", "downloading", "downloaded"].includes(matchedTask.status)
       ) {
         statusTone = "blue";
-        metaText = `${f.year} · 正在存迅雷`;
+        metaText = baseMeta ? `${baseMeta} · 正在存迅雷` : "正在存迅雷";
       }
       return {
-        key: f.key,
-        title: f.title,
-        searchQuery: f.searchQuery,
-        year: f.year,
+        key: `featured-${category.id}-${raw.id ?? raw.key ?? index}`,
+        title,
+        searchQuery: raw.search_query || title,
+        year: raw.year || null,
         metaText,
+        boardMeta: baseMeta,
         statusTone,
-        poster: f.poster,
-        paletteKey: f.paletteKey,
+        poster: raw.poster || makeFallbackPoster(title, raw.year),
+        paletteKey: raw.paletteKey || "",
+        rank: Number(raw.rank) || index + 1,
+        kindLabel: raw.format_label || (category.group === "anime" ? "动画" : category.group === "tv" ? "剧集" : "电影"),
+        rating: raw.rating || null,
+        originalTitle: original,
+        overview: raw.overview || "",
+        banner: raw.banner || "",
+        isSchedule,
+        episode: raw.episode || 0,
+        airingAt: raw.airing_at || 0,
       };
     });
   }
@@ -1531,6 +1644,10 @@
     return state.deck === "mine" ? "mine" : "featured";
   }
 
+  function activeDeckPositionKey() {
+    return activeDeckKey() === "mine" ? "mine" : `featured:${state.featuredCategory || "default"}`;
+  }
+
   function currentDeckItems() {
     return activeDeckKey() === "mine" ? buildMineDeck() : buildFeaturedDeck();
   }
@@ -1622,6 +1739,25 @@
       mineCountEl.hidden = true;
     }
 
+    if (openMikanBtn) {
+      openMikanBtn.hidden = Boolean(d.demo_mode);
+      if (!d.demo_mode) {
+        const mikan = d.mikan || {};
+        const subscriptions = Array.isArray(mikan.subscriptions) ? mikan.subscriptions : [];
+        if (mikanCountEl) {
+          mikanCountEl.hidden = subscriptions.length === 0;
+          mikanCountEl.textContent = subscriptions.length > 99 ? "99+" : String(subscriptions.length);
+        }
+        const hasAttention = subscriptions.some(
+          (sub) => Boolean(sub.last_error) || (sub.latest || []).some((item) => item.state === "waiting")
+        );
+        openMikanBtn.classList.toggle("has-attention", hasAttention);
+        openMikanBtn.title = subscriptions.length
+          ? `已追 ${subscriptions.length} 部番 · 点击管理 Mikan 追番`
+          : "Mikan 追番 · 粘贴 RSS 自动追更";
+      }
+    }
+
     if (openSheetLabel && openSheetBtn) {
       if (d.mode === "xunlei") {
         openSheetLabel.textContent = "列表 / 任务";
@@ -1639,9 +1775,35 @@
     tabMine.setAttribute("aria-selected", String(!isFeatured));
   }
 
+  function computeHeroTitle() {
+    if (activeDeckKey() !== "featured") return "想看电影？X_Cue 一下就好";
+    const category = activeFeaturedCategory();
+    if (category.source === "local") return "想看电影？X_Cue 一下就好";
+    if (category.group === "anime") return "今天想看哪部番？";
+    if (category.group === "tv") return "想追哪部好剧？";
+    return "今晚看哪部电影？";
+  }
+
+  function computeHeroKicker() {
+    if (activeDeckKey() !== "featured") return "";
+    const category = activeFeaturedCategory();
+    const sourceMeta = state.featured?.sources?.[category.source];
+    const date = sourceMeta?.date || state.featured?.date || "";
+    const suffix = date ? ` · ${date.replace(/-/g, ".")}` : "";
+    const stale = sourceMeta?.stale ? " · CACHE" : "";
+    return `${category.eyebrow || "X_CUE SELECT"}${suffix}${stale}`;
+  }
+
   function computeHeroSubtitle() {
     const d = state.data;
     if (!d) return "";
+    if (activeDeckKey() === "featured") {
+      const category = activeFeaturedCategory();
+      const count = (category.items || []).length;
+      if (category.source === "local") return `${category.subtitle} · ${count} 部`;
+      const stale = Boolean(state.featured?.sources?.[category.source]?.stale);
+      return `${category.subtitle} · ${count} 部 · ${stale ? "缓存榜单" : "每日更新"}`;
+    }
     if (activeDeckKey() === "mine") {
       const wl = d.watchlist || [];
       const wlCount = wl.length;
@@ -1669,15 +1831,45 @@
       }
       return "绑定豆瓣账号后，你在豆瓣点「想看」的电影会自动呈现在这里";
     }
-    if (d.mode === "xunlei") {
-      return d.has_xunlei
-        ? "在豆瓣点一下「想看」，自动收 4K / 1080P 高清片并交给 NAS 迅雷下载"
-        : "点海报即刻搜 4K 高清片；连接迅雷后可全自动下载";
-    }
-    return "点任意海报即刻搜 4K / 1080P 高清片源，一键复制磁力链";
+    return "";
   }
 
   /* ---------- 120Hz 连续浮点弹簧 + 三段式出场编舞引擎 ---------- */
+
+  function featuredToplineHtml(item) {
+    const chips = [];
+    if (item.rank) chips.push(`<span class="cf-chip cf-chip-rank num">NO.${String(item.rank).padStart(2, "0")}</span>`);
+    if (item.kindLabel) chips.push(`<span class="cf-chip">${esc(item.kindLabel)}</span>`);
+    const rating = item.rating
+      ? `<span class="cf-chip cf-chip-rating num">★ ${Number(item.rating).toFixed(1)}</span>`
+      : "";
+    if (!chips.length && !rating) return "";
+    return `<span class="cf-topline-left">${chips.join("")}</span>${rating}`;
+  }
+
+  function updateFeaturedBackdrop(item) {
+    const wrap = $("#featured-backdrop");
+    if (!wrap || !item) return;
+    const src = item.banner || item.poster || "";
+    if (!src) {
+      wrap.classList.remove("is-visible");
+      return;
+    }
+    const layers = Array.from(wrap.querySelectorAll(".featured-backdrop-layer"));
+    if (!layers.length) return;
+    if (wrap.dataset.src === src) {
+      wrap.classList.add("is-visible");
+      return;
+    }
+    const index = Number(wrap.dataset.index || "0") || 0;
+    const next = layers[(index + 1) % layers.length];
+    layers.forEach((layer) => layer.classList.remove("is-active"));
+    next.style.backgroundImage = `url("${esc(src)}")`;
+    next.classList.add("is-active");
+    wrap.dataset.index = String((index + 1) % layers.length);
+    wrap.dataset.src = src;
+    wrap.classList.add("is-visible");
+  }
 
   function createVirtualCardEl(vIdx, item) {
     const el = document.createElement("article");
@@ -1704,6 +1896,7 @@
         <div class="cf-card-meta num">${dotHtml}<span class="cf-meta-span">${esc(item.metaText)}</span></div>
       </div>
       <div class="cf-shade" aria-hidden="true"></div>
+      <div class="cf-topline">${featuredToplineHtml(item)}</div>
     `;
 
     const img = $(".cf-poster", el);
@@ -1715,6 +1908,7 @@
       titleEl: $(".cf-card-title", el),
       metaEl: $(".cf-card-meta", el),
       shade: $(".cf-shade", el),
+      topline: $(".cf-topline", el),
       itemKey: item.key,
       currentItem: item,
     };
@@ -1751,10 +1945,12 @@
           ? `<span class="cf-inline-dot blue" aria-hidden="true"></span>`
           : "";
     entry.metaEl.innerHTML = `${dotHtml}<span class="cf-meta-span">${esc(item.metaText)}</span>`;
+    if (entry.topline) entry.topline.innerHTML = featuredToplineHtml(item);
   }
 
   function applyAmbientForItem(item, imgEl, immediate = false) {
     if (!item) return;
+    updateFeaturedBackdrop(item);
     const dur = immediate ? 0 : 1100;
     if (item.paletteKey && PALETTES[item.paletteKey]) {
       AmbientField.transitionTo(PALETTES[item.paletteKey], dur);
@@ -1943,6 +2139,7 @@
 
       entry.text.style.opacity = textAlpha.toFixed(3);
       entry.text.style.transform = `translate3d(0, ${((1 - textAlpha) * 6).toFixed(2)}px, 0)`;
+      if (entry.topline) entry.topline.style.opacity = textAlpha.toFixed(3);
       entry.scrim.style.opacity = scrimAlpha.toFixed(3);
       entry.shade.style.opacity = shadeAlpha.toFixed(3);
 
@@ -1961,11 +2158,29 @@
       p.activeCenterIdx = nearestIdx;
       p.activeCenterKey = centerItem.key;
       p.activeDeckLen = len;
-      state.savedPosByDeck[activeDeckKey()] = nearestIdx;
+      state.savedPosByDeck[activeDeckPositionKey()] = nearestIdx;
 
       const whisperEl = $("#stage-whisper");
       if (whisperEl) {
-        whisperEl.textContent = `点击中心海报搜 4K 片源  ·  ${nearestIdx + 1} / ${len}`;
+        if (activeDeckKey() === "featured") {
+          whisperEl.textContent = `点击中心海报搜片  ·  第 ${nearestIdx + 1} / ${len} 位`;
+        } else {
+          whisperEl.textContent = `点击中心海报搜 4K 片源  ·  ${nearestIdx + 1} / ${len}`;
+        }
+      }
+      const boardRows = contentEl.querySelectorAll(".featured-board-item");
+      boardRows.forEach((row) => {
+        row.classList.toggle("is-active", Number(row.dataset.index) === nearestIdx);
+      });
+      const synopsisEl = $("#featured-synopsis");
+      if (synopsisEl) {
+        const original = String(centerItem.originalTitle || "").trim();
+        const originalLine =
+          original && original.toLowerCase() !== String(centerItem.title || "").toLowerCase()
+            ? original
+            : "";
+        const overview = String(centerItem.overview || "").trim();
+        synopsisEl.textContent = [originalLine, overview].filter(Boolean).join(" · ");
       }
       if (keyOrIdxChanged) {
         applyAmbientForItem(centerItem, centerEntry?.img, firstInit);
@@ -2113,7 +2328,7 @@
           <p class="mine-empty-desc">当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可连接 NAS 迅雷与豆瓣「想看」24 小时自动入库，登录态 100% 保存在你本地。</p>
           <div class="mine-empty-actions">
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
-            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 4K 精选</button>
+            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回精选</button>
           </div>
         </div>
       `;
@@ -2126,7 +2341,7 @@
           <p class="mine-empty-desc">在豆瓣把想看的电影标记为「想看」，点右上角同步豆瓣即可自动出现在舞台上。</p>
           <div class="mine-empty-actions">
             <button type="button" class="primary btn-sm" data-action="top-douban">立即同步豆瓣</button>
-            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">浏览 4K 精选</button>
+            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">浏览精选</button>
           </div>
         </div>
       `;
@@ -2137,10 +2352,80 @@
         <p class="mine-empty-desc">粘贴豆瓣个人主页链接或 ID，以后在手机豆瓣点一下「想看」，自动帮你盯紧 4K 高清片源。</p>
         <div class="mine-empty-actions">
           <button type="button" class="primary btn-sm" data-action="open-settings-douban">绑定豆瓣账号</button>
-          <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 4K 精选</button>
+          <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回精选</button>
         </div>
       </div>
     `;
+  }
+
+  function featuredSourceSummary(category) {
+    if (category.source === "local") return "本地精选";
+    const sourceMeta = state.featured?.sources?.[category.source];
+    const name = sourceMeta?.name || String(category.source || "").toUpperCase();
+    return `${name} · ${sourceMeta?.stale ? "缓存" : "每日更新"}`;
+  }
+
+  function renderFeaturedRailHtml() {
+    return featuredCategories()
+      .map((category, index) => {
+        const active = category.id === state.featuredCategory;
+        return `
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${active}"
+            class="featured-cat ${active ? "active" : ""}"
+            data-action="featured-category"
+            data-cat="${esc(category.id)}"
+          >
+            <span class="featured-cat-index num">${String(index + 1).padStart(2, "0")}</span>
+            <span class="featured-cat-name">${esc(category.name)}</span>
+          </button>`;
+      })
+      .join("");
+  }
+
+  function renderFeaturedBoardHtml(items, category) {
+    const top = items.slice(0, 10);
+    const rows = top
+      .map(
+        (item, index) => `
+          <li class="featured-board-item" data-index="${index}">
+            <button
+              type="button"
+              class="featured-board-btn"
+              data-action="focus-featured"
+              data-index="${index}"
+              aria-label="聚焦 ${esc(item.title)}"
+            >
+              <span class="featured-board-rank num">${String(index + 1).padStart(2, "0")}</span>
+              <img class="featured-board-thumb" src="${esc(item.poster)}" alt="" loading="lazy" />
+              <span class="featured-board-copy">
+                <strong class="featured-board-title">${esc(item.title)}</strong>
+                <small class="featured-board-meta num">${esc(item.boardMeta)}</small>
+              </span>
+            </button>
+          </li>`
+      )
+      .join("");
+    const mikanButton = state.data?.demo_mode
+      ? ""
+      : `<button type="button" class="featured-board-link" data-action="open-mikan">Mikan 追番 →</button>`;
+    return `
+      <aside class="featured-board" aria-label="${esc(category.board_title)}">
+        <div class="featured-board-head">
+          <div class="featured-board-heading">
+            <div class="featured-board-eyebrow">${esc(category.eyebrow || "DAILY RANKING")}</div>
+            <h2 class="featured-board-heading-title">${esc(category.board_title)}</h2>
+          </div>
+          <span class="featured-board-count num">${top.length}<span>/${items.length}</span></span>
+        </div>
+        <ol class="featured-board-list">${rows}</ol>
+        <div class="featured-board-foot">
+          <span>${esc(featuredSourceSummary(category))}</span>
+          ${mikanButton}
+        </div>
+      </aside>`;
   }
 
   function renderHomeView({ animate = true, choreo = "intro" } = {}) {
@@ -2155,37 +2440,83 @@
       : "";
 
     const deckKey = activeDeckKey();
+    const isFeatured = deckKey === "featured";
     const items = currentDeckItems();
     const isEmptyMine = deckKey === "mine" && items.length === 0;
+    const activeCategory = isFeatured ? activeFeaturedCategory() : null;
+    const heroKicker = computeHeroKicker();
+    const heroTitle = computeHeroTitle();
+    const stageMarkup = `
+      <section class="cf-viewport" id="cf-viewport" aria-label="${isFeatured ? "精选海报 Cover Flow 舞台" : "电影海报 Cover Flow 舞台"}">
+        <div class="cf-track" id="cf-track"></div>
+      </section>
+      <button type="button" class="stage-whisper num" id="stage-whisper" data-action="cue-center">${
+        isFeatured ? "点击中心海报搜片" : "点击中心海报搜 4K 片源"
+      }</button>`;
 
     contentEl.innerHTML = `
-      <div class="home-canvas">
-        <header class="hero-header">
-          <h1 class="hero-title">想看电影？X_Cue 一下就好</h1>
+      <div class="home-canvas ${isFeatured ? "is-featured" : ""}">
+        ${
+          isFeatured
+            ? `<div class="featured-backdrop" id="featured-backdrop" aria-hidden="true">
+                <div class="featured-backdrop-layer"></div>
+                <div class="featured-backdrop-layer"></div>
+              </div>`
+            : ""
+        }
+        <header class="hero-header ${isFeatured ? "featured-hero" : ""}">
+          ${heroKicker ? `<div class="hero-kicker">${esc(heroKicker)}</div>` : ""}
+          <h1 class="hero-title">${esc(heroTitle)}</h1>
           <p class="hero-sub" id="hero-sub">${esc(computeHeroSubtitle())}</p>
           ${noticeHtml}
         </header>
 
         ${
-          isEmptyMine
-            ? renderMineEmptyStageHtml()
-            : `
-          <section class="cf-viewport" id="cf-viewport" aria-label="电影海报 Cover Flow 舞台">
-            <div class="cf-track" id="cf-track"></div>
-          </section>
-
-          <button type="button" class="stage-whisper num" id="stage-whisper" data-action="cue-center">点击中心海报搜 4K 片源</button>
-        `
+          isFeatured
+            ? `
+              <div class="featured-rail-wrap">
+                <div class="featured-rail" role="tablist" aria-label="精选分类">${renderFeaturedRailHtml()}</div>
+              </div>
+              <div class="featured-layout">
+                <div class="featured-stage-col">
+                  ${stageMarkup}
+                  <p class="featured-synopsis" id="featured-synopsis"></p>
+                </div>
+                ${renderFeaturedBoardHtml(items, activeCategory)}
+              </div>
+            `
+            : isEmptyMine
+              ? renderMineEmptyStageHtml()
+              : stageMarkup
         }
       </div>
     `;
 
+    contentEl.querySelectorAll(".featured-board-thumb").forEach((img) => {
+      img.addEventListener("error", () => {
+        img.style.visibility = "hidden";
+      }, { once: true });
+    });
+    const backdropEl = $("#featured-backdrop");
+    if (backdropEl) {
+      backdropEl.dataset.index = "0";
+      backdropEl.dataset.src = "";
+    }
+
     renderTopbarAndDock();
+    if (isFeatured) {
+      requestAnimationFrame(() => {
+        const rail = $(".featured-rail");
+        const active = rail?.querySelector(".featured-cat.active");
+        if (!rail || !active) return;
+        rail.scrollLeft = Math.max(0, active.offsetLeft - (rail.clientWidth - active.offsetWidth) / 2);
+      });
+    }
 
     if (!isEmptyMine) {
       bindCoverFlowGestures();
       const fallbackIdx = defaultDeckIndex(items.length);
-      const savedIdx = state.savedPosByDeck[deckKey];
+      const savedIdx = state.savedPosByDeck[activeDeckPositionKey()];
       const startIdx = wrapIndex(savedIdx !== undefined ? savedIdx : fallbackIdx, items.length);
       startChoreography(animate ? choreo : "done", startIdx);
     } else {
@@ -3065,6 +3396,165 @@
     if (state.sheetTab === "xunlei") loadXunleiRemoteTasks();
   }
 
+  function focusFeaturedIndex(rawIndex) {
+    const items = currentDeckItems();
+    if (!items.length || !Number.isFinite(rawIndex)) return;
+    const len = items.length;
+    const idx = wrapIndex(Math.trunc(rawIndex), len);
+    if (len >= 8) {
+      const base = Math.round(state.phys.pos);
+      const current = wrapIndex(base, len);
+      let delta = idx - current;
+      if (delta > len / 2) delta -= len;
+      else if (delta < -len / 2) delta += len;
+      state.phys.target = base + delta;
+    } else {
+      state.phys.target = clampTargetIfNonCircular(idx);
+    }
+    wakePhysics();
+  }
+
+  function mikanQualityLabel(value) {
+    if (value === "1080p_only") return "仅 1080P";
+    if (value === "auto") return "最高画质优先";
+    return "1080P 优先";
+  }
+
+  function renderMikanDrawerHtml() {
+    const mikan = state.data?.mikan || {};
+    const subscriptions = Array.isArray(mikan.subscriptions) ? mikan.subscriptions : [];
+    const pollMinutes = Math.max(1, Math.round((Number(mikan.poll_interval) || 600) / 60));
+    const globalAuto = mikan.auto_download !== false;
+    const lastPoll = mikan.last_poll ? formatRelativeTime(mikan.last_poll) : "尚未检查";
+    const downloaderNote = mikan.downloader_available
+      ? `<span class="status-dot ok" aria-hidden="true"></span><span>下载器已连接</span>`
+      : `<span class="status-dot warn" aria-hidden="true"></span><span>尚未连接迅雷或 CD2</span>`;
+    const cards = subscriptions
+      .map((sub) => {
+        const latest = Array.isArray(sub.latest) ? sub.latest : [];
+        const latestHtml = latest.length
+          ? `<ul class="mikan-latest">${latest
+              .map((item) => {
+                const stateLabel = item.state === "downloaded" ? "已提交" : item.state === "waiting" ? "等待" : "已有";
+                const badgeClass = item.state === "downloaded" ? "blue" : item.state === "waiting" ? "gold" : "";
+                return `<li>
+                  <a href="${esc(item.link)}" target="_blank" rel="noopener">${esc(item.title)}</a>
+                  <span class="badge ${badgeClass}">${stateLabel}</span>
+                </li>`;
+              })
+              .join("")}</ul>`
+          : `<div class="help">暂未读取到 RSS 条目</div>`;
+        const lastDownload = sub.last_download?.title
+          ? `<div class="mikan-last-download">
+              <span class="status-dot ok" aria-hidden="true"></span>
+              <span>最近自动下载：${esc(sub.last_download.title)}</span>
+              <span class="num">${esc(formatRelativeTime(sub.last_download.at))}</span>
+            </div>`
+          : "";
+        const checked = sub.last_checked ? formatRelativeTime(sub.last_checked) : "未检查";
+        return `
+          <li class="mikan-card">
+            <div class="mikan-card-head">
+              <div class="mikan-card-title-wrap">
+                <div class="mikan-card-title">${esc(sub.name || "Mikan 追番")}</div>
+                <div class="help mikan-card-sub">上次检查 ${esc(checked)} · ${sub.auto_download ? "自动下载开" : "自动下载关"}</div>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="text-link" data-action="mikan-toggle" data-sid="${esc(sub.id)}" data-auto="${sub.auto_download ? "1" : "0"}">${
+                  sub.auto_download ? "暂停自动下载" : "恢复自动下载"
+                }</button>
+                <button type="button" class="text-link danger" data-action="mikan-delete" data-sid="${esc(sub.id)}">移除</button>
+              </div>
+            </div>
+            ${sub.last_error ? `<div class="mikan-error">${esc(sub.last_error)}</div>` : ""}
+            ${lastDownload}
+            ${latestHtml}
+            <div class="mikan-card-foot">
+              <span>Mikan RSS</span>
+              <a href="${esc(sub.rss_url)}" target="_blank" rel="noopener">查看源</a>
+              <span>已自动提交 ${Number(sub.downloaded_count || 0)} 条</span>
+            </div>
+          </li>`;
+      })
+      .join("");
+    return `
+      <div class="drawer-head">
+        <div class="drawer-head-left">
+          <h2 class="drawer-title" id="drawer-title">追番 · Mikan</h2>
+          <span class="drawer-sub">RSS 自动追更并提交到迅雷</span>
+        </div>
+        <button type="button" class="icon-close" data-action="close-drawer" aria-label="关闭">×</button>
+      </div>
+      <div class="drawer-body mikan-drawer-body">
+        <div class="mikan-toolbar">
+          <div class="mikan-status">
+            ${downloaderNote}
+            <span class="mikan-sep" aria-hidden="true">·</span>
+            <span>清晰度 ${esc(mikanQualityLabel(mikan.quality_pref))}</span>
+            <span class="mikan-sep" aria-hidden="true">·</span>
+            <span>上次检查 ${esc(lastPoll)}</span>
+          </div>
+          <div class="mikan-toolbar-actions">
+            <label class="toggle-inline" title="Mikan 追番自动下载总开关">
+              <input id="mikan-global-auto" type="checkbox" ${globalAuto ? "checked" : ""} />
+              <span>自动下载</span>
+            </label>
+            <button type="button" class="ghost btn-sm" data-action="mikan-check">立即检查</button>
+          </div>
+        </div>
+        <p class="help mikan-intro">每 ${pollMinutes} 分钟检查一次。添加时会先把当前 RSS 条目标记为已有，只有之后的新剧集才会自动下载；同一集出现多个字幕组版本时，会按你的清晰度偏好只选一条。任务提交后会尝试使用迅雷的动画分类目录；若目录还没有目录 ID，会回落默认目录并在任务消息中提示。</p>
+        <form id="mikan-add-form" class="mikan-add-form stack">
+          <div class="mikan-form-head">
+            <span class="setting-title">添加追番</span>
+            <a class="text-link" href="https://mikanime.tv/" target="_blank" rel="noopener">到 Mikan 选择番剧 ↗</a>
+          </div>
+          <label class="field-label" for="mikan-url-input">番剧 RSS / 番剧页面链接 / 番剧 ID</label>
+          <input
+            id="mikan-url-input"
+            class="input"
+            type="text"
+            autocomplete="off"
+            placeholder="https://mikanime.tv/RSS/Bangumi?bangumiId=4056"
+          />
+          <label class="field-label" for="mikan-name-input">显示名称（可选）</label>
+          <input
+            id="mikan-name-input"
+            class="input"
+            type="text"
+            autocomplete="off"
+            maxlength="100"
+            placeholder="留空则读取 RSS 标题"
+          />
+          <label class="toggle-row">
+            <input id="mikan-sub-auto" type="checkbox" checked />
+            <span>新剧集自动提交到迅雷</span>
+          </label>
+          <div class="btn-row">
+            <button type="submit" class="primary btn-sm">添加追番</button>
+            <span class="help">只读取公开 RSS，不需要 Mikan 密码</span>
+          </div>
+        </form>
+        <div class="mikan-list-head">
+          <h3>正在追的番</h3>
+          <span class="num">${subscriptions.length}</span>
+        </div>
+        ${
+          cards
+            ? `<ul class="mikan-list">${cards}</ul>`
+            : `<div class="empty-row">还没有追番。把 Mikan 番剧 RSS 粘贴到上方即可开始。</div>`
+        }
+      </div>`;
+  }
+
+  function openMikanDrawer() {
+    if (state.data?.demo_mode) {
+      showToast("公开体验站不提供 Mikan 追番管理");
+      return;
+    }
+    state.returnToSheet = null;
+    openDrawerWithMode("mikan", renderMikanDrawerHtml(), { historyDepth: 1 });
+  }
+
   /* ---------- 两步极简引导视图（仅当 URL 显式 #setup 或从高级设置进入） ---------- */
 
   function renderSetupView({ animate = true, preserveDrafts = false } = {}) {
@@ -3743,12 +4233,39 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       updateDrawerHtmlPreservingScroll(renderSearchDrawerHtml(false));
     } else if (state.drawerMode === "sheet") {
       updateDrawerHtmlPreservingScroll(renderSheetDrawerHtml(false));
+    } else if (state.drawerMode === "mikan") {
+      updateDrawerHtmlPreservingScroll(renderMikanDrawerHtml(false));
     }
+  }
+
+  async function loadFeatured() {
+    if (state.featuredLoading) return state.featuredLoading;
+    state.featuredLoading = api("/api/cue/featured")
+      .then((payload) => {
+        if (payload && Array.isArray(payload.categories)) {
+          if (payload.categories.length || !state.featured) {
+            state.featured = payload;
+          }
+          syncFeaturedCategory();
+        }
+        return state.featured;
+      })
+      .catch(() => state.featured)
+      .finally(() => {
+        state.featuredLoading = null;
+      });
+    return state.featuredLoading;
   }
 
   async function loadState({ silent = false } = {}) {
     const reqSeq = ++state.loadStateSeq;
-    const data = await api("/api/cue/state");
+    const featuredPromise = silent ? Promise.resolve(null) : loadFeatured();
+    let data;
+    try {
+      data = await api("/api/cue/state");
+    } finally {
+      if (!silent) await featuredPromise;
+    }
     if (reqSeq !== state.loadStateSeq) return;
     const fp = computeFingerprint(data);
     const changed = fp !== state.lastFingerprint;
@@ -4131,30 +4648,30 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           const curItems = currentDeckItems();
           if (curItems.length > 0) {
             const curRound = Math.round(state.phys.pos);
-            state.savedPosByDeck[activeDeckKey()] =
+            state.savedPosByDeck[activeDeckPositionKey()] =
               curItems.length >= 8 ? wrapIndex(curRound, curItems.length) : clamp(curRound, 0, curItems.length - 1);
           }
           state.deck = nextDeck;
           closeDrawer();
-          const nextItems = currentDeckItems();
-          if (nextDeck === "mine" && nextItems.length === 0) {
-            renderHomeView({ animate: true, choreo: "switch" });
-            return;
-          }
-          const hasTrack = Boolean($("#cf-track"));
-          if (!hasTrack) {
-            renderHomeView({ animate: true, choreo: "switch" });
-            return;
-          }
-          renderTopbarAndDock();
-          const subEl = $("#hero-sub");
-          if (subEl) subEl.textContent = computeHeroSubtitle();
-
-          const fallbackIdx = defaultDeckIndex(nextItems.length);
-          const savedIdx = state.savedPosByDeck[activeDeckKey()];
-          const startIdx = wrapIndex(savedIdx !== undefined ? savedIdx : fallbackIdx, nextItems.length);
-          startChoreography("switch", startIdx);
+          renderHomeView({ animate: true, choreo: "switch" });
         }
+      } else if (action === "featured-category") {
+        const nextCategory = btn.dataset.cat || "";
+        if (nextCategory && nextCategory !== state.featuredCategory) {
+          const curItems = currentDeckItems();
+          if (curItems.length > 0) {
+            const curRound = Math.round(state.phys.pos);
+            state.savedPosByDeck[activeDeckPositionKey()] =
+              curItems.length >= 8 ? wrapIndex(curRound, curItems.length) : clamp(curRound, 0, curItems.length - 1);
+          }
+          state.featuredCategory = nextCategory;
+          saveFeaturedCategory(nextCategory);
+          renderHomeView({ animate: true, choreo: "switch" });
+        }
+      } else if (action === "focus-featured") {
+        focusFeaturedIndex(Number(btn.dataset.index));
+      } else if (action === "open-mikan") {
+        openMikanDrawer();
       } else if (action === "close-dialog") {
         closeDialog();
       } else if (action === "close-drawer") {
@@ -4601,6 +5118,52 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
+      } else if (action === "mikan-check") {
+        if (btn.disabled) return;
+        const originalLabel = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "检查中…";
+        try {
+          const result = await api("/api/mikan/check", { method: "POST" });
+          if (result?.mikan && state.data) state.data.mikan = result.mikan;
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          showToast("已检查 Mikan 追番更新");
+        } finally {
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = originalLabel;
+          }
+        }
+      } else if (action === "mikan-toggle") {
+        if (btn.disabled) return;
+        const sid = btn.dataset.sid || "";
+        const nextAuto = btn.dataset.auto !== "1";
+        btn.disabled = true;
+        try {
+          await api(`/api/mikan/subscriptions/${encodeURIComponent(sid)}`, {
+            method: "POST",
+            body: { auto_download: nextAuto },
+          });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          showToast(nextAuto ? "已恢复自动下载" : "已暂停该追番的自动下载");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "mikan-delete") {
+        if (btn.disabled) return;
+        const confirmed = window.confirm("确定移除这条 Mikan 追番吗？已经下载的文件不会删除。");
+        if (!confirmed) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/mikan/subscriptions/${encodeURIComponent(btn.dataset.sid || "")}`, { method: "DELETE" });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          showToast("已移除 Mikan 追番");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "test-conn") {
         if (btn.disabled) return;
         btn.disabled = true;
@@ -4711,7 +5274,39 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
 
   document.addEventListener("submit", async (e) => {
     const form = e.target;
-    if (form.id === "settings-douban-form") {
+    if (form.id === "mikan-add-form") {
+      e.preventDefault();
+      const submitBtn = form.querySelector('[type="submit"]');
+      if (submitBtn?.disabled) return;
+      const input = ($("#mikan-url-input")?.value || "").trim();
+      const name = ($("#mikan-name-input")?.value || "").trim();
+      const autoDownload = Boolean($("#mikan-sub-auto")?.checked);
+      if (!input) {
+        showToast("请填写 Mikan 番剧 RSS 或番剧页面链接");
+        $("#mikan-url-input")?.focus();
+        return;
+      }
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "正在读取 RSS…";
+      }
+      try {
+        const result = await api("/api/mikan/subscriptions", {
+          method: "POST",
+          body: { input, name, auto_download: autoDownload },
+        });
+        await loadState({ silent: true });
+        refreshLiveSurfaces();
+        showToast(result?.message || "已加入 Mikan 追番");
+      } catch (err) {
+        showToast(sanitizeUserErrorMessage(err, "添加 Mikan 追番失败"));
+      } finally {
+        if (submitBtn?.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "添加追番";
+        }
+      }
+    } else if (form.id === "settings-douban-form") {
       e.preventDefault();
       const input = ($("#settings-douban-input")?.value || "").trim();
       const enabled = Boolean($("#settings-douban-enabled")?.checked);
@@ -4840,6 +5435,22 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
   });
 
   document.addEventListener("change", async (e) => {
+    if (e.target.id === "mikan-global-auto") {
+      const el = e.target;
+      el.disabled = true;
+      try {
+        await api("/api/mikan/settings", { method: "POST", body: { auto_download: el.checked } });
+        await loadState({ silent: true });
+        refreshLiveSurfaces();
+        showToast(el.checked ? "Mikan 追番自动下载已开启" : "Mikan 追番自动下载已关闭");
+      } catch (err) {
+        el.checked = !el.checked;
+        showToast(sanitizeUserErrorMessage(err, "保存 Mikan 设置失败"));
+      } finally {
+        if (el.isConnected) el.disabled = false;
+      }
+      return;
+    }
     if (e.target.id === "settings-quality-pref") {
       const el = e.target;
       const previous = state.data?.quality_pref || "1080p";
@@ -5011,6 +5622,11 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
   /* ---------- 初始化与静默指纹轮询 ---------- */
 
   async function boot() {
+    try {
+      state.featuredCategory = window.localStorage.getItem(FEATURED_CATEGORY_STORAGE) || "";
+    } catch {
+      state.featuredCategory = "";
+    }
     try {
       await loadState({ silent: false });
     } catch (err) {

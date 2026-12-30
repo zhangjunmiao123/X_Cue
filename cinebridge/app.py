@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import hmac
 import os
 import posixpath
@@ -49,6 +50,12 @@ from .core import (
     normalize_magnet,
     parse_host_header,
     torrent_magnet,
+)
+from .featured import (
+    fetch_anilist_image,
+    fetch_simkl_image,
+    valid_anilist_image_rel,
+    valid_simkl_image_token,
 )
 from .engine import DEFAULT_PUBLIC_GATEWAY, DRIVE_KINDS, Engine
 from .xunlei import XunleiDirect
@@ -400,6 +407,22 @@ class CueModeBody(Model):
 
 class CueQualityBody(Model):
     quality_pref: Literal["auto", "1080p", "1080p_only"]
+
+
+class MikanSubscriptionBody(Model):
+    input: str = Field(min_length=1, max_length=1000)
+    name: str = Field(default="", max_length=100)
+    auto_download: bool = True
+
+
+class MikanSubscriptionUpdate(Model):
+    enabled: bool | None = None
+    auto_download: bool | None = None
+    name: str | None = Field(default=None, max_length=100)
+
+
+class MikanSettingsBody(Model):
+    auto_download: bool
 
 
 class CueDoubanBody(Model):
@@ -795,7 +818,11 @@ def create_app(
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         )
         req_p = request.url.path
-        if (req_p.startswith("/api/posters/") or req_p.startswith("/static/posters/")) and response.status_code == 200:
+        if (
+            req_p.startswith("/api/posters/")
+            or req_p.startswith("/static/posters/")
+            or req_p.startswith("/api/featured/image/")
+        ) and response.status_code == 200:
             response.headers["Cache-Control"] = "public, max-age=604800"
         elif req_p.startswith("/static/") and req_p.endswith((".js", ".css", ".svg")) and response.status_code == 200:
             response.headers["Cache-Control"] = "public, max-age=86400"
@@ -1294,6 +1321,78 @@ def create_app(
             final_resp = poster_response(path)
             return final_resp or JSONResponse({"detail": "海报暂时无法获取"}, status_code=502)
 
+    featured_image_dir = store.directory / "featured_images"
+
+    def _featured_image_response(cache_path: Path, cache_key: str, fetcher):
+        cached_resp = poster_response(cache_path)
+        if cached_resp is not None:
+            return cached_resp
+        now = time.time()
+        with poster_guard:
+            fail_ts = poster_failures.get(cache_key, 0.0)
+            if fail_ts and now - fail_ts < poster_fail_ttl:
+                return JSONResponse({"detail": "精选图片暂时无法获取"}, status_code=502)
+        with _poster_lock(cache_key):
+            cached_resp = poster_response(cache_path)
+            if cached_resp is not None:
+                return cached_resp
+            now = time.time()
+            with poster_guard:
+                fail_ts = poster_failures.get(cache_key, 0.0)
+                if fail_ts and now - fail_ts < poster_fail_ttl:
+                    return JSONResponse({"detail": "精选图片暂时无法获取"}, status_code=502)
+            if not poster_sem.acquire(timeout=2.0):
+                return JSONResponse({"detail": "图片请求繁忙，请稍后重试"}, status_code=503)
+            try:
+                data = fetcher()
+                if not image_type(data):
+                    raise ValueError("图片格式不正确")
+            except Exception:
+                with poster_guard:
+                    if len(poster_failures) >= 512:
+                        cutoff = time.time() - poster_fail_ttl
+                        stale = [key for key, ts in poster_failures.items() if ts <= cutoff]
+                        for key in stale or list(poster_failures.keys())[:128]:
+                            poster_failures.pop(key, None)
+                    poster_failures[cache_key] = time.time()
+                return JSONResponse({"detail": "精选图片暂时无法获取"}, status_code=502)
+            finally:
+                poster_sem.release()
+            cache_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, tmp = tempfile.mkstemp(dir=cache_path.parent, suffix=".part")
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    with contextlib.suppress(OSError):
+                        os.fsync(handle.fileno())
+                os.replace(tmp, cache_path)
+            except Exception:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+            with poster_guard:
+                poster_failures.pop(cache_key, None)
+            final_resp = poster_response(cache_path)
+            return final_resp or JSONResponse({"detail": "精选图片暂时无法获取"}, status_code=502)
+
+    @app.get("/api/featured/image/anilist/{rel:path}")
+    def featured_anilist_image(rel: str):
+        if not valid_anilist_image_rel(rel):
+            return JSONResponse({"detail": "图片不存在"}, status_code=404)
+        cache_path = featured_image_dir / "anilist" / rel
+        return _featured_image_response(cache_path, f"anilist:{rel}", lambda: fetch_anilist_image(rel))
+
+    @app.get("/api/featured/image/simkl/{kind}/{token:path}")
+    def featured_simkl_image(kind: str, token: str):
+        if kind not in ("poster", "fanart") or not valid_simkl_image_token(token):
+            return JSONResponse({"detail": "图片不存在"}, status_code=404)
+        cache_path = featured_image_dir / "simkl" / kind / token
+        return _featured_image_response(
+            cache_path,
+            f"simkl:{kind}:{token}",
+            lambda: fetch_simkl_image(kind, token),
+        )
+
     def _active_drive(conns_list=None):
         all_conns = conns_list if conns_list is not None else store.connections()
         conns = [c for c in all_conns if c["kind"] in DRIVE_KINDS and c["enabled"]]
@@ -1423,6 +1522,14 @@ def create_app(
                 "watchlist": [],
                 "tasks": [],
                 "worker": {"enabled": False, "last_tick": 0, "message": ""},
+                "mikan": {
+                    "auto_download": False,
+                    "poll_interval": 600,
+                    "last_poll": 0,
+                    "downloader_available": False,
+                    "quality_pref": "1080p",
+                    "subscriptions": [],
+                },
             }
         conns = store.connections()
         sources = [c for c in conns if c["kind"] not in DRIVE_KINDS and c["enabled"]]
@@ -1457,7 +1564,56 @@ def create_app(
             "watchlist": wl,
             "tasks": store.tasks(),
             "worker": {"enabled": worker, "last_tick": engine.last_tick, "message": engine.worker_error},
+            "mikan": engine.mikan.public_state(),
         }
+
+    @app.get("/api/cue/featured")
+    def cue_featured():
+        return engine.featured.get_payload()
+
+    @app.post("/api/mikan/subscriptions")
+    def mikan_add_subscription(body: MikanSubscriptionBody):
+        _guard_demo()
+        subscription = engine.mikan.add_subscription(
+            body.input,
+            name=body.name,
+            auto_download=body.auto_download,
+        )
+        return {
+            "ok": True,
+            "message": "已加入追番，后续新剧集才会自动下载",
+            "subscription": subscription,
+            "mikan": engine.mikan.public_state(),
+        }
+
+    @app.post("/api/mikan/subscriptions/{sid}")
+    def mikan_update_subscription(sid: str, body: MikanSubscriptionUpdate):
+        _guard_demo()
+        subscription = engine.mikan.update_subscription(
+            sid,
+            enabled=body.enabled,
+            auto_download=body.auto_download,
+            name=body.name,
+        )
+        return {"ok": True, "subscription": subscription, "mikan": engine.mikan.public_state()}
+
+    @app.delete("/api/mikan/subscriptions/{sid}")
+    def mikan_delete_subscription(sid: str):
+        _guard_demo()
+        engine.mikan.delete_subscription(sid)
+        return {"ok": True, "mikan": engine.mikan.public_state()}
+
+    @app.post("/api/mikan/check")
+    def mikan_check():
+        _guard_demo()
+        state = engine.mikan.poll(force=True)
+        return {"ok": True, "mikan": state}
+
+    @app.post("/api/mikan/settings")
+    def mikan_settings(body: MikanSettingsBody):
+        _guard_demo()
+        state = engine.mikan.set_auto_download(body.auto_download)
+        return {"ok": True, "mikan": state}
 
     @app.post("/api/cue/remote-access")
     def cue_remote_access(body: RemoteAccessBody, request: Request):

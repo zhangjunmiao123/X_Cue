@@ -21,6 +21,8 @@ from .connectors import (
     safe_poster_url,
 )
 from .core import is_safe_user_error, normalize_magnet
+from .featured import FeaturedHub
+from .mikan import MikanTracker
 from .xunlei import XunleiAuthError, XunleiDirect
 
 DRIVE_KINDS = ("xunlei", "cd2")
@@ -53,6 +55,8 @@ class Engine:
         self.wake_event = threading.Event()
         self.last_tick = 0
         self.worker_error = ""
+        self.featured = FeaturedHub(store)
+        self.mikan = MikanTracker(store, self._enqueue_mikan_release)
 
     def wake(self):
         self.wake_event.set()
@@ -203,6 +207,21 @@ class Engine:
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             raise ValueError("请选择有效资源和已启用的迅雷或 CD2 连接")
         return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/"))
+
+    def _enqueue_mikan_release(self, title: str, magnet: str):
+        resource = self.store.cache_resource(
+            {
+                "title": title,
+                "name": title,
+                "magnet": magnet,
+                "size": 0,
+                "format": "magnet",
+            },
+            "mikan",
+        )
+        task = self.enqueue_resource(resource["id"], "")
+        self.wake()
+        return task
 
     def tick(self):
         with self._tick_lock:
@@ -789,6 +808,8 @@ class Engine:
                             self.sync(sub["id"], manual=False)
                 self.search_waiting()
                 self.store.cleanup_resources()
+                self.featured.refresh_if_due()
+                self.mikan.poll_if_due()
                 self.worker_error = ""
             except Exception:
                 self.worker_error = "后台任务出错，下一轮重试"

@@ -7,7 +7,7 @@
     <title>X_Cue · 想看电影？X_Cue 一下就好</title>
     <meta name="application-name" content="X_Cue" />
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/style.css?v=0.2.1" />
+    <link rel="stylesheet" href="/static/style.css?v=0.3.0" />
   </head>
   <body>
     <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
@@ -97,6 +97,16 @@
             <button
               type="button"
               class="dock-link"
+              id="open-mikan-btn"
+              data-action="open-mikan"
+              title="Mikan 追番 · 粘贴 RSS 自动追更"
+            >
+              <span>追番</span>
+              <span class="dock-count num" id="mikan-count" hidden>0</span>
+            </button>
+            <button
+              type="button"
+              class="dock-link"
               id="open-sheet-btn"
               data-action="open-sheet"
               data-tab="watchlist"
@@ -126,6 +136,6 @@
     </div>
 
     <div id="announcer" class="sr-only" aria-live="polite"></div>
-    <script src="/static/app.js?v=0.2.1" defer></script>
+    <script src="/static/app.js?v=0.3.0" defer></script>
   </body>
 </html>

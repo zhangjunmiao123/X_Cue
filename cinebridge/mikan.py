@@ -1,0 +1,548 @@
+"""Mikan Project RSS tracking and automatic Xunlei submission.
+
+Only public RSS feeds are used. X_Cue never stores Mikan account cookies or
+passwords; the user can paste a bangumi page URL/ID or an RSS URL.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import email.utils
+import json
+import re
+import threading
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
+
+import httpx
+
+from . import __version__
+from .core import is_safe_user_error
+
+
+MIKAN_BASE = "https://mikanime.tv"
+MIKAN_HOSTS = {"mikanime.tv", "www.mikanime.tv", "mikanani.me", "www.mikanani.me"}
+FEED_PATH = "/RSS/Bangumi"
+SUBS_KEY = "mikan_subscriptions"
+AUTO_KEY = "mikan_auto_download"
+LAST_POLL_KEY = "mikan_last_poll"
+POLL_INTERVAL = 600
+USER_AGENT = f"X_Cue/{__version__} (self-hosted anime RSS tracker; https://github.com/zhangjunmiao123/X_Cue)"
+
+_BATCH_PATTERNS = (
+    re.compile(r"\[\s*\d{1,4}\s*[-~–—]\s*\d{1,4}\s*\]"),
+    re.compile(r"\s[-–—]\s*\d{1,4}\s*[-~–—]\s*\d{1,4}(?=\s|[\[\(]|$)"),
+    re.compile(r"第?\s*\d{1,4}\s*[-~–—]\s*\d{1,4}\s*[集话話季]"),
+    re.compile(r"(?i)\bS\d{1,2}\s*[-~–—]\s*S?\d{1,2}\b"),
+    re.compile(r"全\s*\d{1,4}\s*[集话話]"),
+    re.compile(r"(?i)\b(?:batch|complete|全集|合集|合辑)\b"),
+)
+_EPISODE_PATTERNS = (
+    re.compile(r"(?i)\bS\d{1,2}E(\d{1,4})(?:v\d+)?\b"),
+    re.compile(r"第\s*(\d{1,4})\s*[集话話]"),
+    re.compile(r"\s[-–—]\s*(\d{1,4})(?:v\d+)?(?=\s|[\[\(【]|$)"),
+    re.compile(r"(?i)(?:^|[^A-Za-z])(?:EP?)\s*(\d{1,4})(?:v\d+)?\b"),
+)
+
+
+def new_client():
+    return httpx.Client(
+        timeout=httpx.Timeout(15.0, connect=8.0),
+        follow_redirects=False,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+        },
+    )
+
+
+def normalize_mikan_input(value: str) -> dict:
+    """Resolve a Mikan page/RSS URL or a bare Bangumi id to a public RSS URL."""
+
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError("请填写 Mikan 番剧 RSS 或番剧页面链接")
+    if "." in text and "://" not in text and not text.isdigit():
+        text = "https://" + text
+    if text.isdigit():
+        if not (1 <= len(text) <= 9):
+            raise ValueError("Mikan 番剧 ID 格式不正确")
+        bangumi_id = str(int(text))
+        return {
+            "rss_url": f"{MIKAN_BASE}{FEED_PATH}?{urlencode({'bangumiId': bangumi_id})}",
+            "bangumi_id": bangumi_id,
+            "subgroup_id": "",
+        }
+    parsed = urlsplit(text)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        raise ValueError("请填写有效的 Mikan 链接")
+    if (parsed.hostname or "").lower() not in MIKAN_HOSTS:
+        raise ValueError("仅支持 Mikan Project（mikanime.tv / mikanani.me）的公开链接")
+    path = parsed.path or "/"
+    page_match = re.fullmatch(r"/Home/Bangumi/(\d{1,9})/?", path)
+    if page_match:
+        bangumi_id = str(int(page_match.group(1)))
+        return {
+            "rss_url": f"{MIKAN_BASE}{FEED_PATH}?{urlencode({'bangumiId': bangumi_id})}",
+            "bangumi_id": bangumi_id,
+            "subgroup_id": "",
+        }
+    if path.rstrip("/") != FEED_PATH:
+        if path.startswith("/RSS/Classic") or path.startswith("/RSS/Classic/"):
+            raise ValueError("请粘贴具体番剧的 RSS，不支持整个 Mikan 全站 RSS")
+        raise ValueError("仅支持 Mikan 番剧 RSS 或 /Home/Bangumi/<ID> 页面链接")
+    query = {}
+    for key, values in parse_qs(parsed.query, keep_blank_values=False).items():
+        if values:
+            query[key.casefold()] = str(values[0]).strip()
+    bangumi_raw = query.get("bangumiid", "")
+    subgroup_raw = query.get("subgroupid", "")
+    if not bangumi_raw.isdigit() or not (1 <= len(bangumi_raw) <= 9):
+        raise ValueError("Mikan RSS 缺少有效的 bangumiId")
+    params = {"bangumiId": str(int(bangumi_raw))}
+    if subgroup_raw:
+        if not subgroup_raw.isdigit():
+            raise ValueError("Mikan 字幕组 ID 格式不正确")
+        params["subgroupid"] = str(int(subgroup_raw))
+    return {
+        "rss_url": f"{MIKAN_BASE}{FEED_PATH}?{urlencode(params)}",
+        "bangumi_id": str(int(bangumi_raw)),
+        "subgroup_id": params.get("subgroupid", ""),
+    }
+
+
+def clean_channel_title(value: str) -> str:
+    text = re.sub(r"^Mikan Project\s*[-–—]\s*", "", str(value or "").strip(), flags=re.I).strip()
+    return "" if text.casefold() == "mikan project" else text
+
+
+def is_batch_title(title: str) -> bool:
+    return any(pattern.search(title or "") for pattern in _BATCH_PATTERNS)
+
+
+def extract_episode(title: str) -> int | None:
+    for pattern in _EPISODE_PATTERNS:
+        match = pattern.search(title or "")
+        if match:
+            try:
+                value = int(match.group(1))
+            except (TypeError, ValueError):
+                continue
+            if 0 < value < 10000:
+                return value
+    return None
+
+
+def release_resolution(title: str) -> int:
+    text = str(title or "").casefold()
+    if re.search(r"(?<![0-9a-z])(?:2160p|4k|uhd)(?![0-9a-z])|3840\s*[x×]\s*2160", text):
+        return 2160
+    if re.search(r"(?<![0-9a-z])1080[pi](?![0-9a-z])|1920\s*[x×]\s*1080", text):
+        return 1080
+    if re.search(r"(?<![0-9a-z])720p?(?![0-9a-z])|1280\s*[x×]\s*720", text):
+        return 720
+    if re.search(r"(?<![0-9a-z])480p?(?![0-9a-z])", text):
+        return 480
+    return 0
+
+
+def make_release_key(title: str, guid: str) -> str:
+    if is_batch_title(title):
+        return f"batch:{guid}"
+    episode = extract_episode(title)
+    return f"ep:{episode}" if episode is not None else f"guid:{guid}"
+
+
+def choose_release(candidates: list[dict], quality_pref: str) -> dict | None:
+    pref = quality_pref if quality_pref in ("auto", "1080p", "1080p_only") else "1080p"
+    usable = candidates
+    if pref == "1080p_only":
+        usable = [item for item in candidates if item.get("resolution") == 1080]
+        if not usable:
+            return None
+    if pref == "1080p":
+        return max(
+            usable,
+            key=lambda item: (
+                1 if item.get("resolution") == 1080 else 0,
+                int(item.get("resolution") or 0),
+                int(item.get("pub_ts") or 0),
+            ),
+        )
+    return max(
+        usable,
+        key=lambda item: (
+            int(item.get("resolution") or 0),
+            int(item.get("pub_ts") or 0),
+        ),
+    )
+
+
+def magnet_from_enclosure(url: str, title: str) -> str:
+    if not url:
+        return ""
+    parsed = urlsplit(str(url))
+    if (parsed.hostname or "").lower() not in MIKAN_HOSTS:
+        return ""
+    match = re.search(r"/([0-9a-fA-F]{40})\.torrent(?:$|\?)", parsed.path)
+    if not match:
+        return ""
+    return f"magnet:?xt=urn:btih:{match.group(1).lower()}&dn={quote(title or 'Mikan release')}"
+
+
+def parse_feed(data: bytes) -> tuple[str, list[dict]]:
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise ValueError("Mikan RSS 格式无法识别") from exc
+    channel = root.find("channel")
+    if channel is None:
+        raise ValueError("Mikan RSS 缺少 channel")
+    channel_title = clean_channel_title(channel.findtext("title") or "")
+    items = []
+    for node in channel.findall("item"):
+        title = (node.findtext("title") or "").strip()
+        if not title:
+            continue
+        guid = (node.findtext("guid") or node.findtext("link") or title).strip()
+        link = (node.findtext("link") or "").strip()
+        parsed_link = urlsplit(link)
+        if parsed_link.scheme not in ("http", "https") or not parsed_link.hostname:
+            link = ""
+        enclosure = node.find("enclosure")
+        torrent_url = enclosure.get("url", "") if enclosure is not None else ""
+        magnet = magnet_from_enclosure(torrent_url, title)
+        if not magnet:
+            continue
+        published = 0
+        try:
+            dt = email.utils.parsedate_to_datetime(node.findtext("pubDate") or "")
+            published = int(dt.timestamp())
+        except (TypeError, ValueError, OverflowError):
+            published = 0
+        size = 0
+        with contextlib.suppress(TypeError, ValueError):
+            size = int(enclosure.get("length") or 0)
+        items.append(
+            {
+                "guid": guid,
+                "title": title,
+                "link": link,
+                "magnet": magnet,
+                "pub_ts": published,
+                "size": size,
+                "key": make_release_key(title, guid),
+                "episode": extract_episode(title),
+                "resolution": release_resolution(title),
+            }
+        )
+    items.sort(key=lambda item: (int(item.get("pub_ts") or 0), item.get("title") or ""), reverse=True)
+    return channel_title, items
+
+
+class MikanTracker:
+    def __init__(self, store, enqueue, client_factory=None, clock=None):
+        self.store = store
+        self._enqueue = enqueue
+        self._client_factory = client_factory or new_client
+        self._clock = clock or time.time
+        self._lock = threading.RLock()
+        self._poll_guard = threading.Lock()
+        try:
+            self._last_poll = float(store.get_setting(LAST_POLL_KEY, "0") or 0)
+        except (TypeError, ValueError):
+            self._last_poll = 0.0
+
+    def _now(self) -> float:
+        return float(self._clock())
+
+    def _decode_subs(self) -> list[dict]:
+        raw = self.store.get_setting(SUBS_KEY, "")
+        if not raw:
+            return []
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(value, list):
+            return []
+        return [dict(item) for item in value if isinstance(item, dict) and item.get("id")]
+
+    def _save_subs(self, subs: list[dict]) -> None:
+        self.store.set_setting(SUBS_KEY, json.dumps(subs, ensure_ascii=False))
+
+    def _global_auto(self) -> bool:
+        return self.store.get_setting(AUTO_KEY, "1") != "0"
+
+    def _has_downloader(self) -> bool:
+        try:
+            return any(
+                connection.get("enabled") and connection.get("kind") in ("xunlei", "cd2")
+                for connection in self.store.connections()
+            )
+        except Exception:
+            return False
+
+    def _quality_pref(self) -> str:
+        value = self.store.get_setting("quality_pref", "") or "1080p"
+        return value if value in ("auto", "1080p", "1080p_only") else "1080p"
+
+    @staticmethod
+    def _public_sub(sub: dict) -> dict:
+        return {
+            "id": sub.get("id") or "",
+            "name": sub.get("name") or "",
+            "rss_url": sub.get("rss_url") or "",
+            "bangumi_id": sub.get("bangumi_id") or "",
+            "subgroup_id": sub.get("subgroup_id") or "",
+            "enabled": bool(sub.get("enabled", True)),
+            "auto_download": bool(sub.get("auto_download", True)),
+            "added_at": float(sub.get("added_at") or 0),
+            "last_checked": float(sub.get("last_checked") or 0),
+            "last_error": str(sub.get("last_error") or ""),
+            "latest": list(sub.get("latest") or []),
+            "last_download": sub.get("last_download") or None,
+            "downloaded_count": len(sub.get("downloaded") or []),
+        }
+
+    def public_state(self) -> dict:
+        with self._lock:
+            subs = self._decode_subs()
+            return {
+                "auto_download": self._global_auto(),
+                "poll_interval": POLL_INTERVAL,
+                "last_poll": self._last_poll,
+                "downloader_available": self._has_downloader(),
+                "quality_pref": self._quality_pref(),
+                "subscriptions": [self._public_sub(sub) for sub in subs],
+            }
+
+    def add_subscription(self, input_value: str, name: str = "", auto_download: bool = True) -> dict:
+        normalized = normalize_mikan_input(input_value)
+        with self._lock:
+            for sub in self._decode_subs():
+                same_show = normalized["bangumi_id"] and str(sub.get("bangumi_id") or "") == normalized["bangumi_id"]
+                if sub.get("rss_url") == normalized["rss_url"] or same_show:
+                    raise ValueError("这部 Mikan 番剧已经在追番列表中")
+        client = self._client_factory()
+        try:
+            channel_title, items = self._fetch_feed(client, normalized["rss_url"])
+        finally:
+            with contextlib.suppress(Exception):
+                client.close()
+        display_name = (name or "").strip()[:100] or clean_channel_title(channel_title)
+        if not display_name:
+            display_name = f"Mikan 番剧 {normalized['bangumi_id']}"
+        now = self._now()
+        handled = sorted({item["key"] for item in items})
+        sub = {
+            "id": uuid.uuid4().hex,
+            "name": display_name,
+            "rss_url": normalized["rss_url"],
+            "bangumi_id": normalized["bangumi_id"],
+            "subgroup_id": normalized["subgroup_id"],
+            "enabled": True,
+            "auto_download": bool(auto_download),
+            "added_at": now,
+            "last_checked": now,
+            "last_error": "",
+            "handled": handled,
+            "downloaded": [],
+            "latest": self._latest(items, set(handled), set()),
+            "last_download": None,
+        }
+        with self._lock:
+            subs = self._decode_subs()
+            for existing in subs:
+                same_show = str(existing.get("bangumi_id") or "") == str(sub.get("bangumi_id") or "")
+                if existing.get("rss_url") == sub["rss_url"] or same_show:
+                    raise ValueError("这部 Mikan 番剧已经在追番列表中")
+            subs.append(sub)
+            self._save_subs(subs)
+        return self._public_sub(sub)
+
+    def update_subscription(self, sid: str, **changes) -> dict:
+        with self._lock:
+            subs = self._decode_subs()
+            for index, sub in enumerate(subs):
+                if sub.get("id") != sid:
+                    continue
+                if changes.get("enabled") is not None:
+                    sub["enabled"] = bool(changes["enabled"])
+                if changes.get("auto_download") is not None:
+                    sub["auto_download"] = bool(changes["auto_download"])
+                if changes.get("name") is not None:
+                    new_name = str(changes["name"]).strip()[:100]
+                    if new_name:
+                        sub["name"] = new_name
+                subs[index] = sub
+                self._save_subs(subs)
+                return self._public_sub(sub)
+        raise ValueError("追番不存在")
+
+    def delete_subscription(self, sid: str) -> None:
+        with self._lock:
+            subs = self._decode_subs()
+            new_subs = [sub for sub in subs if sub.get("id") != sid]
+            if len(new_subs) == len(subs):
+                raise ValueError("追番不存在")
+            self._save_subs(new_subs)
+
+    def set_auto_download(self, enabled: bool) -> dict:
+        with self._lock:
+            self.store.set_setting(AUTO_KEY, "1" if enabled else "0")
+        return self.public_state()
+
+    def _fetch_feed(self, client, rss_url: str) -> tuple[str, list[dict]]:
+        try:
+            response = client.get(rss_url)
+            response.raise_for_status()
+            data = response.content
+        except Exception as exc:
+            raise ValueError("Mikan RSS 暂时无法读取，请检查链接或稍后再试") from exc
+        if len(data) > 5 * 1024 * 1024:
+            raise ValueError("Mikan RSS 内容过大")
+        return parse_feed(data)
+
+    def _latest(self, items: list[dict], handled: set[str], downloaded: set[str]) -> list[dict]:
+        latest = []
+        for item in items[:4]:
+            key = item["key"]
+            state = "downloaded" if key in downloaded else ("handled" if key in handled else "waiting")
+            latest.append(
+                {
+                    "title": item["title"],
+                    "link": item["link"],
+                    "pub_ts": int(item.get("pub_ts") or 0),
+                    "episode": item.get("episode"),
+                    "state": state,
+                }
+            )
+        return latest
+
+    def _task_title(self, sub: dict, item: dict) -> str:
+        name = str(sub.get("name") or "Mikan 番剧").strip()
+        episode = item.get("episode")
+        if episode is not None:
+            return f"番剧 {name} 第{int(episode):02d}话"
+        return f"番剧 {name} {str(item.get('title') or '')[:80]}".strip()
+
+    @staticmethod
+    def _safe_error(exc: Exception) -> str:
+        message = str(exc).strip()
+        return message if message and is_safe_user_error(exc) else "自动提交到下载器失败"
+
+    def poll_if_due(self, force: bool = False) -> dict:
+        now = self._now()
+        if not force and now - self._last_poll < POLL_INTERVAL:
+            return self.public_state()
+        return self.poll(force=True)
+
+    def poll(self, force: bool = False) -> dict:
+        if not self._poll_guard.acquire(blocking=False):
+            return self.public_state()
+        try:
+            now = self._now()
+            with self._lock:
+                subs = self._decode_subs()
+            auto_download = self._global_auto()
+            downloader_ready = self._has_downloader()
+            client = None
+            try:
+                if any(sub.get("enabled") for sub in subs):
+                    client = self._client_factory()
+                for sub in subs:
+                    if not sub.get("enabled"):
+                        continue
+                    updated = self._poll_subscription(
+                        client,
+                        sub,
+                        auto_download=auto_download,
+                        downloader_ready=downloader_ready,
+                        now=now,
+                    )
+                    with self._lock:
+                        current = self._decode_subs()
+                        for index, existing in enumerate(current):
+                            if existing.get("id") == updated.get("id"):
+                                current[index] = updated
+                                self._save_subs(current)
+                                break
+            finally:
+                if client is not None:
+                    with contextlib.suppress(Exception):
+                        client.close()
+                with self._lock:
+                    self._last_poll = now
+                    self.store.set_setting(LAST_POLL_KEY, str(now))
+            return self.public_state()
+        finally:
+            self._poll_guard.release()
+
+    def _poll_subscription(
+        self,
+        client,
+        sub: dict,
+        *,
+        auto_download: bool,
+        downloader_ready: bool,
+        now: float,
+    ) -> dict:
+        sub = dict(sub)
+        handled = set(sub.get("handled") or [])
+        downloaded = set(sub.get("downloaded") or [])
+        try:
+            _channel_title, items = self._fetch_feed(client, sub["rss_url"])
+        except Exception:
+            sub["last_checked"] = now
+            sub["last_error"] = "Mikan RSS 暂时无法读取"
+            return sub
+        new_groups: dict[str, list[dict]] = {}
+        for item in items:
+            key = item["key"]
+            if key.startswith("batch:"):
+                handled.add(key)
+                continue
+            if key in handled:
+                continue
+            new_groups.setdefault(key, []).append(item)
+        effective_auto = bool(auto_download and sub.get("auto_download", True))
+        if not effective_auto:
+            handled.update(new_groups.keys())
+            sub["last_error"] = ""
+        elif not downloader_ready:
+            sub["last_error"] = "未连接迅雷或 CD2，无法自动下载新条目"
+        else:
+            errors = []
+            quality_pref = self._quality_pref()
+            for key, candidates in new_groups.items():
+                chosen = choose_release(candidates, quality_pref)
+                if chosen is None:
+                    # 1080P-only mode waits for a 1080P release instead of
+                    # silently downloading a lower resolution.
+                    continue
+                title = self._task_title(sub, chosen)
+                try:
+                    task = self._enqueue(title, chosen["magnet"])
+                except Exception as exc:
+                    message = self._safe_error(exc)
+                    if message not in errors:
+                        errors.append(message)
+                    continue
+                handled.add(key)
+                downloaded.add(key)
+                sub["last_download"] = {
+                    "title": title,
+                    "task_id": str((task or {}).get("id") or ""),
+                    "at": now,
+                }
+                with contextlib.suppress(Exception):
+                    self.store.event(f"Mikan 追番已提交：{title}")
+            sub["last_error"] = "；".join(errors[:2])
+        sub["last_checked"] = now
+        sub["handled"] = sorted(handled)
+        sub["downloaded"] = sorted(downloaded)
+        sub["latest"] = self._latest(items, handled, downloaded)
+        return sub
