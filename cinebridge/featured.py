@@ -38,7 +38,7 @@ MIKAN_SEARCH_URL = "https://mikanime.tv/Home/Search"
 TMDB_API_BASE = "https://api.tmdb.org"
 TMDB_TOKEN_ENVS = ("X_CUE_TMDB_TOKEN", "TMDB_READ_ACCESS_TOKEN")
 TMDB_TOKEN_SETTING = "tmdb_read_access_token_encrypted"
-TMDB_LOCALE_VERSION = 5
+TMDB_LOCALE_VERSION = 6
 
 
 def _board_title_with_count(title: str, count: int) -> str:
@@ -1396,11 +1396,6 @@ class FeaturedLocalizer:
             self._tmdb_token
             and entry.get("tmdb_attempted")
             and int(entry.get("tmdb_locale_version") or 0) < TMDB_LOCALE_VERSION
-            and not (
-                entry.get("tmdb_id")
-                and _has_cjk(entry.get("title"))
-                and _has_cjk(entry.get("overview"))
-            )
         ):
             return False
         try:
