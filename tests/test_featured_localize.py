@@ -1,0 +1,415 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from cinebridge.core import Store
+from cinebridge.featured import FeaturedHub, FeaturedLocalizer, _media_item
+
+
+SH = ZoneInfo("Asia/Shanghai")
+
+
+class Clock:
+    def __init__(self, value):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
+def _client(handler):
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _simkl_item():
+    return {
+        "id": 1,
+        "source": "simkl",
+        "format": "movie",
+        "title": "Dune: Part Three",
+        "original_title": "Dune: Part Three",
+        "english_title": "Dune: Part Three",
+        "native_title": "",
+        "search_titles": ["Dune: Part Three"],
+        "year": 2026,
+        "overview": "An English overview.",
+        "overview_lang": "en",
+        "genres": [],
+        "genre_labels": [],
+    }
+
+
+def test_localizer_prefers_tmdb_chinese_metadata(tmp_path):
+    requests = []
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url.host == "api.tmdb.org"
+        assert request.url.path == "/3/search/movie"
+        assert request.headers["authorization"] == "Bearer eyJtest.token.value"
+        assert request.url.params["language"] == "zh-CN"
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "id": 693134,
+                        "title": "沙丘3",
+                        "original_title": "Dune: Part Three",
+                        "overview": "保罗·厄崔迪面对统治带来的代价。",
+                        "release_date": "2026-12-18",
+                        "genre_ids": [18, 878],
+                        "vote_average": 7.8,
+                        "vote_count": 1234,
+                    }
+                ]
+            },
+        )
+
+    store = Store(tmp_path)
+    localizer = FeaturedLocalizer(
+        store,
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="eyJtest.token.value",
+    )
+    item = _simkl_item()
+    assert localizer.enrich_many([item]) == 1
+    assert len(requests) == 1
+
+    localized = localizer.apply([item])[0]
+    assert localized["title"] == "沙丘3"
+    assert localized["overview"] == "保罗·厄崔迪面对统治带来的代价。"
+    assert localized["overview_lang"] == "zh"
+    assert localized["tmdb_rating"] == 7.8
+    assert localized["tmdb_votes"] == 1234
+    assert localized["tmdb_url"] == "https://www.themoviedb.org/movie/693134"
+    assert localized["localization_sources"] == ["tmdb"]
+    assert localizer.status([item])["zh_overviews"] == 1
+
+    # A second localizer on the same store reuses the cache and never calls TMDB.
+    second = FeaturedLocalizer(
+        store,
+        client_factory=lambda: (_ for _ in ()).throw(AssertionError("cache miss")),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="eyJtest.token.value",
+    )
+    assert second.enrich_many([item]) == 0
+    assert second.apply([item])[0]["title"] == "沙丘3"
+
+
+def test_localizer_reads_tmdb_token_from_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMDB_READ_ACCESS_TOKEN", "env-token")
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        clock=Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH)),
+        tmdb_token=None,
+    )
+    assert localizer._tmdb_token == "env-token"
+    assert localizer.status([])["tmdb_configured"] is True
+
+
+def test_localizer_falls_back_to_douban_when_tmdb_is_not_configured(tmp_path):
+    seen = []
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.url.path))
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_suggest":
+            assert request.url.params["q"] == "Dune: Part Three"
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "36787273",
+                        "title": "沙丘3",
+                        "sub_title": "Dune: Part Three",
+                        "year": "2026",
+                    }
+                ],
+            )
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_abstract":
+            return httpx.Response(
+                200,
+                json={
+                    "r": 0,
+                    "subject": {
+                        "subtype": "Movie",
+                        "types": ["科幻", "冒险"],
+                        "region": "美国",
+                        "directors": ["丹尼斯·维伦纽瓦"],
+                        "actors": ["提莫西·查拉梅"],
+                        "rate": "8.6",
+                        "episodes_count": "",
+                        "duration": "150分钟",
+                    },
+                },
+            )
+        if request.url.host == "m.douban.com" and request.url.path == "/movie/subject/36787273/":
+            return httpx.Response(
+                200,
+                text=(
+                    '<html><head><meta property="og:title" content="沙丘3 - 电影" /></head>'
+                    '<body><section class="subject-intro"><h2>剧情简介</h2><div class="bd">'
+                    "<p>保罗面对新的危机。<br/>第二段。</p></div></section></body></html>"
+                ),
+            )
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="",
+    )
+    item = _simkl_item()
+    assert localizer.enrich_many([item]) == 1
+    localized = localizer.apply([item])[0]
+    assert localized["title"] == "沙丘3"
+    assert localized["overview"] == "保罗面对新的危机。 第二段。"
+    assert localized["douban_rating"] == "8.6"
+    assert localized["genre_labels"] == ["科幻", "冒险"]
+    assert localized["localization_sources"] == ["douban"]
+    assert ("m.douban.com", "/movie/subject/36787273/") in seen
+
+
+def test_localizer_uses_mikan_title_before_douban_overview(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "mikanime.tv":
+            assert request.url.params["searchStr"] == "Seitokai ni mo Ana wa Aru!"
+            return httpx.Response(
+                200,
+                text=(
+                    '<ul class="list-inline an-ul"><li><a href="/Home/Bangumi/4064">'
+                    '<div class="an-info"><div class="an-info-group">'
+                    '<div class="an-text" title="&#x5B66;&#x751F;&#x4F1A;&#x4E5F;&#x6709;&#x6D1E;&#xFF01;">'
+                    "学生会也有洞！</div></div></div></a></li></ul>"
+                ),
+            )
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_suggest":
+            assert request.url.params["q"] == "学生会也有洞！"
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "37193332",
+                        "title": "学生会也有洞！",
+                        "sub_title": "生徒会にも穴はある!",
+                        "year": "2026",
+                    }
+                ],
+            )
+        if request.url.host == "movie.douban.com" and request.url.path == "/j/subject_abstract":
+            return httpx.Response(
+                200,
+                json={
+                    "r": 0,
+                    "subject": {
+                        "subtype": "TV",
+                        "types": ["喜剧", "日常"],
+                        "region": "日本",
+                        "directors": [],
+                        "actors": [],
+                        "rate": "8.4",
+                        "episodes_count": "12",
+                        "duration": "24分钟",
+                    },
+                },
+            )
+        if request.url.host == "m.douban.com" and request.url.path == "/movie/subject/37193332/":
+            return httpx.Response(
+                200,
+                text=(
+                    '<html><head><meta property="og:title" content="学生会也有洞！ - 电视剧" /></head>'
+                    '<body><section class="subject-intro"><h2>剧集简介</h2><div class="bd">'
+                    "<p>藤成学园的学生会来了一位新成员。</p></div></section></body></html>"
+                ),
+            )
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="",
+    )
+    item = {
+        "id": 191656,
+        "source": "anilist",
+        "format": "TV",
+        "title": "Even the Student Council Has Its Holes!",
+        "original_title": "Seitokai ni mo Ana wa Aru!",
+        "english_title": "Even the Student Council Has Its Holes!",
+        "native_title": "生徒会にも穴はある！",
+        "search_titles": ["Seitokai ni mo Ana wa Aru!", "Even the Student Council Has Its Holes!"],
+        "year": 2026,
+        "overview": "An English overview.",
+        "overview_lang": "en",
+        "genres": ["Comedy"],
+        "genre_labels": ["喜剧"],
+    }
+    assert localizer.enrich_many([item]) == 1
+    localized = localizer.apply([item])[0]
+    assert localized["title"] == "学生会也有洞！"
+    assert localized["overview"] == "藤成学园的学生会来了一位新成员。"
+    assert localized["mikan_id"] == "4064"
+    assert localized["localization_sources"] == ["mikan", "douban"]
+
+
+def test_tmdb_media_type_falls_back_for_ambiguous_anime_format(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+    paths = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "mikanime.tv":
+            return httpx.Response(200, text="<html></html>")
+        assert request.url.host == "api.tmdb.org"
+        paths.append(request.url.path)
+        if request.url.path == "/3/search/tv":
+            return httpx.Response(200, json={"results": []})
+        if request.url.path == "/3/search/movie":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": 42,
+                            "title": "动画电影",
+                            "original_title": "Anime Special",
+                            "overview": "一段中文简介。",
+                            "release_date": "2026-01-01",
+                            "vote_average": 7.0,
+                            "vote_count": 10,
+                        }
+                    ]
+                },
+            )
+        raise AssertionError(f"unexpected path: {request.url.path}")
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="eyJtest.token.value",
+    )
+    item = {
+        "id": 5,
+        "source": "anilist",
+        "format": "OVA",
+        "title": "Anime Special",
+        "original_title": "Anime Special",
+        "english_title": "Anime Special",
+        "native_title": "",
+        "search_titles": ["Anime Special"],
+        "year": 2026,
+        "overview": "English overview.",
+    }
+    assert localizer.enrich_many([item]) == 1
+    assert paths == ["/3/search/tv", "/3/search/movie"]
+    assert localizer.apply([item])[0]["title"] == "动画电影"
+
+
+def test_hub_applies_cached_zh_metadata_without_starting_a_worker(tmp_path):
+    store = Store(tmp_path)
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+    store.set_setting(
+        "featured_zh_cache_v1",
+        json.dumps(
+            {
+                "version": 1,
+                "entries": {
+                    "simkl:1": {
+                        "title": "沙丘3",
+                        "overview": "保罗·厄崔迪的中文简介。",
+                        "sources": ["tmdb"],
+                        "ok": True,
+                        "fetched_at": int(clock().timestamp()),
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+    class StaticSource:
+        def __init__(self, source_id, categories):
+            self.source_id = source_id
+            self.categories = categories
+
+        def get_payload(self, force=False):
+            return {
+                "source": self.source_id,
+                "categories": self.categories,
+                "date": "2026-12-30",
+                "today": "2026-12-30",
+                "updated_at": 123,
+                "stale": False,
+                "error": "",
+            }
+
+        def refresh_if_due(self):
+            pass
+
+    item = _simkl_item()
+    hub = FeaturedHub(
+        store,
+        clock=clock,
+        anilist=StaticSource("anilist", []),
+        simkl=StaticSource(
+            "simkl",
+            [
+                {
+                    "id": "movie_trending",
+                    "name": "热门电影",
+                    "source": "simkl",
+                    "items": [item],
+                }
+            ],
+        ),
+        auto_enrich=False,
+    )
+    payload = hub.get_payload()
+    localized = payload["categories"][0]["items"][0]
+    assert localized["title"] == "沙丘3"
+    assert localized["overview"] == "保罗·厄崔迪的中文简介。"
+    assert payload["localization"]["zh_titles"] == 1
+    assert payload["localization"]["zh_overviews"] == 1
+
+
+def test_featured_overview_keeps_more_than_240_characters():
+    description = "A long synopsis sentence. " * 80
+    item = _media_item(
+        {
+            "id": 1,
+            "title": {"romaji": "Long Show", "english": "Long Show", "native": "ロングショー"},
+            "synonyms": [],
+            "description": description,
+            "startDate": {"year": 2026},
+            "format": "TV",
+            "episodes": 12,
+            "status": "RELEASING",
+            "averageScore": 80,
+            "popularity": 50000,
+            "genres": ["Drama"],
+            "coverImage": {},
+            "bannerImage": "",
+            "siteUrl": "https://anilist.co/anime/1",
+            "studios": {"nodes": [{"name": "Studio A"}]},
+        },
+        1,
+    )
+    assert len(item["overview"]) > 240
+    assert item["studio"] == "Studio A"
+    assert item["episode"] == 0

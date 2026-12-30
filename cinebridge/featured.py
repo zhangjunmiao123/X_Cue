@@ -1,7 +1,8 @@
 """Public metadata for the redesigned featured page.
 
-The NAS network can reach AniList and Simkl, but not TMDB/Bangumi/Jikan API.
-Everything here is public, read-only metadata and is cached for one day.
+AniList and Simkl provide the daily rankings. Mikan and Douban are consulted
+for Chinese titles and synopses, with per-title caching so refresh cycles stay
+light on those public pages.
 """
 
 from __future__ import annotations
@@ -9,8 +10,10 @@ from __future__ import annotations
 import contextlib
 import html
 import json
+import os
 import re
 import threading
+import time
 from datetime import datetime
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -23,6 +26,20 @@ from . import __version__
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 ANILIST_URL = "https://graphql.anilist.co"
 USER_AGENT = f"X_Cue/{__version__} (self-hosted media dashboard; https://github.com/zhangjunmiao123/X_Cue)"
+DOUBAN_SUGGEST_URL = "https://movie.douban.com/j/subject_suggest"
+DOUBAN_ABSTRACT_URL = "https://movie.douban.com/j/subject_abstract"
+DOUBAN_MOBILE_URL = "https://m.douban.com/movie/subject/{subject_id}/"
+MIKAN_SEARCH_URL = "https://mikanime.tv/Home/Search"
+TMDB_API_BASE = "https://api.tmdb.org"
+TMDB_TOKEN_ENVS = ("X_CUE_TMDB_TOKEN", "TMDB_READ_ACCESS_TOKEN")
+DESKTOP_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+MOBILE_BROWSER_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
+)
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _KANA_RE = re.compile(r"[\u3040-\u30ff]")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -106,6 +123,121 @@ def _choose_anilist_title(media: dict) -> tuple[str, str]:
     return str(display), str(original)
 
 
+_GENRE_LABELS = {
+    "Action": "动作",
+    "Adventure": "冒险",
+    "Comedy": "喜剧",
+    "Drama": "剧情",
+    "Ecchi": "福利",
+    "Fantasy": "奇幻",
+    "Horror": "恐怖",
+    "Mahou Shoujo": "魔法少女",
+    "Mecha": "机甲",
+    "Music": "音乐",
+    "Mystery": "悬疑",
+    "Psychological": "心理",
+    "Romance": "恋爱",
+    "Sci-Fi": "科幻",
+    "Slice of Life": "日常",
+    "Sports": "运动",
+    "Supernatural": "超自然",
+    "Thriller": "惊悚",
+}
+
+_ANILIST_STATUS_LABELS = {
+    "FINISHED": "已完结",
+    "RELEASING": "连载中",
+    "NOT_YET_RELEASED": "未播出",
+    "CANCELLED": "已取消",
+    "HIATUS": "休载中",
+}
+
+_ANILIST_SOURCE_LABELS = {
+    "ORIGINAL": "原创",
+    "MANGA": "漫画",
+    "LIGHT_NOVEL": "轻小说",
+    "VISUAL_NOVEL": "视觉小说",
+    "VIDEO_GAME": "游戏",
+    "NOVEL": "小说",
+    "ONE_SHOT": "单篇",
+    "WEB_NOVEL": "网络小说",
+}
+
+_SIMKL_STATUS_LABELS = {
+    "airing": "连载中",
+    "continuing": "连载中",
+    "ongoing": "连载中",
+    "returning series": "连载中",
+    "ended": "已完结",
+    "completed": "已完结",
+    "upcoming": "未播出",
+    "planned": "计划中",
+    "in production": "制作中",
+    "canceled": "已取消",
+    "cancelled": "已取消",
+}
+
+_TMDB_MOVIE_GENRES = {
+    12: "冒险",
+    14: "奇幻",
+    16: "动画",
+    18: "剧情",
+    27: "恐怖",
+    28: "动作",
+    35: "喜剧",
+    36: "历史",
+    37: "西部",
+    53: "惊悚",
+    80: "犯罪",
+    99: "纪录",
+    878: "科幻",
+    9648: "悬疑",
+    10402: "音乐",
+    10749: "爱情",
+    10751: "家庭",
+    10752: "战争",
+    10770: "电视电影",
+}
+
+_TMDB_TV_GENRES = {
+    16: "动画",
+    18: "剧情",
+    35: "喜剧",
+    37: "西部",
+    80: "犯罪",
+    99: "纪录",
+    9648: "悬疑",
+    10751: "家庭",
+    10759: "动作冒险",
+    10762: "儿童",
+    10763: "新闻",
+    10764: "真人秀",
+    10765: "科幻奇幻",
+    10766: "肥皂剧",
+    10767: "脱口秀",
+    10768: "战争政治",
+}
+
+
+def _genre_labels(genres) -> list[str]:
+    return [_GENRE_LABELS.get(str(value), str(value)) for value in (genres or []) if str(value).strip()]
+
+
+def _minutes_value(value) -> int | None:
+    match = re.search(r"\d+", str(value or ""))
+    return int(match.group(0)) if match else None
+
+
+def _has_cjk(text) -> bool:
+    return bool(_CJK_RE.search(str(text or "")))
+
+
+def _title_key(text) -> str:
+    value = str(text or "").casefold()
+    value = re.sub(r"\b(the|a|an)\b", " ", value)
+    return re.sub(r"[^0-9a-z\u3400-\u4dbf\u4e00-\u9fff]+", "", value)
+
+
 def _year_from_value(value) -> int | None:
     match = re.search(r"(19|20)\d{2}", str(value or ""))
     return int(match.group(0)) if match else None
@@ -117,6 +249,7 @@ def _rm_text(value) -> str:
 
 def _media_item(media: dict, rank: int, airing: dict | None = None) -> dict:
     display, original = _choose_anilist_title(media)
+    titles = media.get("title") or {}
     cover = (media.get("coverImage") or {}).get("extraLarge") or (media.get("coverImage") or {}).get("large") or ""
     cover_rel = anilist_image_rel(cover)
     banner_rel = anilist_image_rel(media.get("bannerImage") or "")
@@ -131,20 +264,51 @@ def _media_item(media: dict, rank: int, airing: dict | None = None) -> dict:
         nxt = media.get("nextAiringEpisode") or {}
         episode = int(nxt.get("episode") or 0)
         airing_at = int(nxt.get("airingAt") or 0)
+    studios = []
+    for studio in (media.get("studios") or {}).get("nodes") or []:
+        name = str((studio or {}).get("name") or "").strip()
+        if name:
+            studios.append(name)
+    search_titles = []
+    for value in (
+        (titles.get("romaji") if isinstance(titles, dict) else ""),
+        (titles.get("english") if isinstance(titles, dict) else ""),
+        (titles.get("native") if isinstance(titles, dict) else ""),
+    ):
+        value = str(value or "").strip()
+        if value and value not in search_titles:
+            search_titles.append(value)
     return {
         "id": media.get("id"),
         "title": display,
         "original_title": original,
+        "english_title": str((titles.get("english") if isinstance(titles, dict) else "") or ""),
+        "native_title": str((titles.get("native") if isinstance(titles, dict) else "") or ""),
+        "search_titles": search_titles,
         "year": int(year) if isinstance(year, (int, float)) else None,
         "format": fmt,
         "format_label": _format_label(fmt),
         "rating": rating,
         "genres": [str(value) for value in (media.get("genres") or [])[:4]],
-        "overview": _clean_text(media.get("description") or "", limit=240),
+        "genre_labels": _genre_labels((media.get("genres") or [])[:4]),
+        "overview": _clean_text(media.get("description") or "", limit=1600),
+        "overview_lang": "en",
         "poster": f"/api/featured/image/anilist/{cover_rel}" if cover_rel else "",
         "banner": f"/api/featured/image/anilist/{banner_rel}" if banner_rel else "",
         "rank": rank,
         "episode": episode,
+        "episodes_total": int(media.get("episodes") or 0) or None,
+        "duration_minutes": _minutes_value(media.get("duration")),
+        "status": str(media.get("status") or ""),
+        "status_label": _ANILIST_STATUS_LABELS.get(str(media.get("status") or ""), ""),
+        "source_material": str(media.get("source") or ""),
+        "source_material_label": _ANILIST_SOURCE_LABELS.get(str(media.get("source") or ""), ""),
+        "studio": " / ".join(studios[:3]),
+        "country": str(media.get("countryOfOrigin") or ""),
+        "popularity": int(media.get("popularity") or 0) or None,
+        "favourites": int(media.get("favourites") or 0) or None,
+        "votes": None,
+        "site_url": str(media.get("siteUrl") or ""),
         "airing_at": airing_at,
         "source": "anilist",
     }
@@ -225,7 +389,9 @@ class DailyFeaturedSource:
     source_id = ""
     display_name = ""
     cache_key = ""
-    CACHE_VERSION = 1
+    # Bump when the per-item payload shape changes so today's cached payload is
+    # replaced instead of being served without the new fields.
+    CACHE_VERSION = 2
     RETRY_DELAY = 15 * 60
 
     def __init__(self, store, client_factory=None, clock=None):
@@ -342,7 +508,7 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": f"{year} {season_label}新番",
-                "board_title": "当季新番 TOP 10",
+                "board_title": "当季新番 TOP 20",
                 "eyebrow": "ANILIST DAILY",
                 "query": f"season: {season}, seasonYear: {year}, sort: [POPULARITY_DESC]",
                 "per_page": 24,
@@ -353,7 +519,7 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "AniList 全站正在升温",
-                "board_title": "动画趋势 TOP 10",
+                "board_title": "动画趋势 TOP 20",
                 "eyebrow": "ANILIST TRENDING",
                 "query": "sort: [TRENDING_DESC]",
                 "per_page": 24,
@@ -374,7 +540,7 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "高人气口碑之作",
-                "board_title": "高分动画 TOP 10",
+                "board_title": "高分动画 TOP 20",
                 "eyebrow": "ANILIST TOP RATED",
                 "query": "sort: [SCORE_DESC]",
                 "per_page": 50,
@@ -386,7 +552,7 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "人气动画电影",
-                "board_title": "动画电影 TOP 10",
+                "board_title": "动画电影 TOP 20",
                 "eyebrow": "ANILIST FILMS",
                 "query": "format: MOVIE, sort: [POPULARITY_DESC]",
                 "per_page": 24,
@@ -397,7 +563,7 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "动作与冒险题材",
-                "board_title": "热血冒险 TOP 10",
+                "board_title": "热血冒险 TOP 20",
                 "eyebrow": "ANILIST GENRE",
                 "query": 'genre_in: ["Action", "Adventure"], sort: [POPULARITY_DESC]',
                 "per_page": 24,
@@ -408,7 +574,7 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "恋爱与治愈日常",
-                "board_title": "恋爱日常 TOP 10",
+                "board_title": "恋爱日常 TOP 20",
                 "eyebrow": "ANILIST GENRE",
                 "query": 'genre_in: ["Romance", "Slice of Life"], sort: [POPULARITY_DESC]',
                 "per_page": 24,
@@ -501,14 +667,19 @@ ANILIST_MEDIA_FIELDS = """
   seasonYear
   format
   episodes
+  duration
   status
+  source
   averageScore
   popularity
+  favourites
   genres
   isAdult
+  countryOfOrigin
   coverImage { extraLarge large }
   bannerImage
   siteUrl
+  studios(isMain: true) { nodes { name } }
   nextAiringEpisode { episode airingAt }
 """
 
@@ -534,7 +705,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "group": "movie",
                 "kind": "ranking",
                 "subtitle": "Simkl 本周电影趋势",
-                "board_title": "热门电影 TOP 10",
+                "board_title": "热门电影 TOP 20",
                 "eyebrow": "SIMKL TRENDING",
                 "source": self.source_id,
                 "items": movie_items,
@@ -545,7 +716,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "group": "movie",
                 "kind": "ranking",
                 "subtitle": "本周热门中评分最高",
-                "board_title": "口碑电影 TOP 10",
+                "board_title": "口碑电影 TOP 20",
                 "eyebrow": "SIMKL RATED",
                 "source": self.source_id,
                 "items": movie_rated,
@@ -556,7 +727,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "group": "tv",
                 "kind": "ranking",
                 "subtitle": "Simkl 本周剧集趋势",
-                "board_title": "热门剧集 TOP 10",
+                "board_title": "热门剧集 TOP 20",
                 "eyebrow": "SIMKL TRENDING",
                 "source": self.source_id,
                 "items": tv_items,
@@ -567,7 +738,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "group": "tv",
                 "kind": "ranking",
                 "subtitle": "本周热门中评分最高",
-                "board_title": "口碑剧集 TOP 10",
+                "board_title": "口碑剧集 TOP 20",
                 "eyebrow": "SIMKL RATED",
                 "source": self.source_id,
                 "items": tv_rated,
@@ -594,27 +765,45 @@ class SimklFeatured(DailyFeaturedSource):
         return [self._simkl_item(row, kind, index + 1) for index, (_, _, row) in enumerate(scored[:20])]
 
     def _simkl_item(self, row: dict, kind: str, rank: int) -> dict:
-        rating, _votes = _simkl_rating(row)
+        rating, votes = _simkl_rating(row)
         title = str(row.get("title") or "").strip()
         poster = str(row.get("poster") or "").strip()
         fanart = str(row.get("fanart") or "").strip()
         poster_url = f"/api/featured/image/simkl/poster/{poster}" if valid_simkl_image_token(poster) else ""
         banner_url = f"/api/featured/image/simkl/fanart/{fanart}" if valid_simkl_image_token(fanart) else ""
         runtime = _rm_text(row.get("runtime"))
+        genres = [str(value) for value in (row.get("genres") or []) if str(value).strip()]
+        status = str(row.get("status") or "").strip()
         return {
             "id": (row.get("ids") or {}).get("simkl_id") or row.get("url") or title,
             "title": title,
-            "original_title": "",
+            "original_title": title,
+            "english_title": title,
+            "native_title": "",
+            "search_titles": [title],
             "year": _year_from_value(row.get("release_date")),
             "format": kind,
             "format_label": "电影" if kind == "movie" else "剧集",
             "rating": rating,
-            "genres": [],
-            "overview": _clean_text(row.get("overview") or "", limit=240),
+            "genres": genres,
+            "genre_labels": _genre_labels(genres),
+            "overview": _clean_text(row.get("overview") or "", limit=1600),
+            "overview_lang": "en",
             "poster": poster_url,
             "banner": banner_url,
             "rank": rank,
             "episode": 0,
+            "episodes_total": int(row.get("total_episodes") or 0) or None,
+            "duration_minutes": _minutes_value(runtime),
+            "status": status,
+            "status_label": _SIMKL_STATUS_LABELS.get(status.casefold(), status),
+            "source_material": "",
+            "source_material_label": "",
+            "studio": str(row.get("network") or "").strip(),
+            "country": str(row.get("country") or "").strip(),
+            "popularity": None,
+            "favourites": None,
+            "votes": votes or None,
             "airing_at": 0,
             "runtime": runtime,
             "source": self.source_id,
@@ -639,28 +828,740 @@ def _simkl_rating(row: dict) -> tuple[float | None, int]:
     return rating, vote_count
 
 
+class FeaturedLocalizer:
+    """Supplement ranked entries with Chinese metadata from public pages.
+
+    Ranking and poster data remain owned by AniList/Simkl. Only titles and
+    synopses are localized. Entries are cached by source id for 30 days, with
+    a shorter retry window for incomplete matches.
+    """
+
+    CACHE_KEY = "featured_zh_cache_v1"
+    CACHE_VERSION = 1
+    SUCCESS_TTL = 30 * 86400
+    FAILURE_TTL = 7 * 86400
+    REQUEST_INTERVAL = 0.5
+    DOUBAN_EMPTY_LIMIT = 6
+    DOUBAN_BACKOFF = 30 * 60
+
+    def __init__(self, store, client_factory=None, clock=None, request_interval=None, tmdb_token=None):
+        self.store = store
+        self._client_factory = client_factory or self._new_client
+        self._clock = clock or _now_shanghai
+        self._request_interval = self.REQUEST_INTERVAL if request_interval is None else max(0.0, request_interval)
+        token = tmdb_token
+        if token is None:
+            token = ""
+            for name in TMDB_TOKEN_ENVS:
+                value = os.environ.get(name, "").strip()
+                if value:
+                    token = value
+                    break
+        self._tmdb_token = str(token or "").strip()
+        self._lock = threading.RLock()
+        self._entries = self._load_cache()
+        self._douban_backoff_until = 0.0
+        self._douban_empty_streak = 0
+        self._bg_lock = threading.RLock()
+        self._bg_running = False
+        self._bg_rerun = False
+        self._bg_items: dict[str, dict] = {}
+
+    def _new_client(self):
+        return httpx.Client(
+            timeout=httpx.Timeout(12.0, connect=6.0),
+            follow_redirects=True,
+            headers={
+                "User-Agent": DESKTOP_BROWSER_UA,
+                "Accept": "text/html,application/json;q=0.9,*/*;q=0.8",
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            },
+        )
+
+    def _load_cache(self) -> dict:
+        try:
+            raw = self.store.get_setting(self.CACHE_KEY, "")
+            if not raw:
+                return {}
+            value = json.loads(raw)
+            if isinstance(value, dict) and value.get("version") == self.CACHE_VERSION:
+                entries = value.get("entries")
+                if isinstance(entries, dict):
+                    return entries
+        except (TypeError, ValueError):
+            pass
+        return {}
+
+    def _save_cache(self):
+        value = {"version": self.CACHE_VERSION, "entries": self._entries}
+        with contextlib.suppress(Exception):
+            self.store.set_setting(self.CACHE_KEY, json.dumps(value, ensure_ascii=False))
+
+    @staticmethod
+    def _key(item: dict) -> str:
+        source = str(item.get("source") or "")
+        ident = item.get("id")
+        if ident is None:
+            ident = f"{item.get('original_title') or item.get('title')}:{item.get('year') or ''}"
+        return f"{source}:{ident}"
+
+    def _entry_fresh(self, entry: dict | None, now_ts: float) -> bool:
+        if not entry:
+            return False
+        # Once a TMDB token is added, earlier Mikan/Douban-only entries should
+        # be revisited so the better localization can take effect immediately.
+        if self._tmdb_token and not entry.get("tmdb_attempted"):
+            return False
+        try:
+            age = now_ts - float(entry.get("fetched_at") or 0)
+        except (TypeError, ValueError):
+            return False
+        ttl = self.SUCCESS_TTL if entry.get("ok") else self.FAILURE_TTL
+        return 0 <= age < ttl
+
+    def _apply_entry(self, item: dict, entry: dict):
+        title = str(entry.get("title") or "").strip()
+        if title and _has_cjk(title):
+            item["title"] = title
+            item["localized_title"] = True
+        overview = str(entry.get("overview") or "").strip()
+        if overview:
+            item["overview"] = overview
+            item["overview_lang"] = "zh"
+        if entry.get("genres") and (item.get("source") == "simkl" or not item.get("genre_labels")):
+            item["genre_labels"] = list(entry["genres"])
+        if not item.get("episodes_total") and entry.get("episodes_total"):
+            item["episodes_total"] = entry["episodes_total"]
+        if not item.get("duration_minutes") and entry.get("duration_minutes"):
+            item["duration_minutes"] = entry["duration_minutes"]
+        for field in (
+            "region",
+            "directors",
+            "actors",
+            "douban_rating",
+            "douban_id",
+            "douban_url",
+            "mikan_id",
+            "mikan_url",
+            "tmdb_id",
+            "tmdb_url",
+            "tmdb_rating",
+            "tmdb_votes",
+        ):
+            if entry.get(field):
+                item[field] = entry[field]
+        if entry.get("region") and not item.get("country"):
+            item["country"] = entry["region"]
+        item["localized"] = bool(overview or item.get("localized_title"))
+        item["localization_sources"] = list(entry.get("sources") or [])
+
+    def apply(self, items) -> list[dict]:
+        with self._lock:
+            entries = dict(self._entries)
+        result = []
+        for original in items or []:
+            item = dict(original)
+            item.setdefault("overview_lang", "zh" if _has_cjk(item.get("overview")) else "en")
+            item.setdefault("genre_labels", _genre_labels(item.get("genres") or []))
+            entry = entries.get(self._key(item))
+            if entry:
+                self._apply_entry(item, entry)
+            result.append(item)
+        return result
+
+    def status(self, items) -> dict:
+        now_ts = self._clock().timestamp()
+        with self._lock:
+            entries = dict(self._entries)
+            running = self._bg_running
+        unique = {}
+        for item in items or []:
+            unique.setdefault(self._key(item), item)
+        zh_titles = zh_overviews = pending = 0
+        for key, item in unique.items():
+            entry = entries.get(key)
+            title = (entry or {}).get("title") or item.get("title")
+            overview = (entry or {}).get("overview") or item.get("overview")
+            if _has_cjk(title):
+                zh_titles += 1
+            if _has_cjk(overview):
+                zh_overviews += 1
+            if not self._entry_fresh(entry, now_ts):
+                pending += 1
+        return {
+            "total": len(unique),
+            "zh_titles": zh_titles,
+            "zh_overviews": zh_overviews,
+            "pending": pending,
+            "running": running,
+            "tmdb_configured": bool(self._tmdb_token),
+        }
+
+    def start_background(self, items) -> bool:
+        now_ts = self._clock().timestamp()
+        with self._lock:
+            pending = {
+                self._key(item): item
+                for item in (items or [])
+                if not self._entry_fresh(self._entries.get(self._key(item)), now_ts)
+            }
+        if not pending:
+            return False
+        with self._bg_lock:
+            self._bg_items.update(pending)
+            if self._bg_running:
+                self._bg_rerun = True
+                return False
+            self._bg_running = True
+        threading.Thread(
+            target=self._background_run,
+            name="cinebridge-featured-zh",
+            daemon=True,
+        ).start()
+        return True
+
+    def _background_run(self):
+        try:
+            while True:
+                with self._bg_lock:
+                    items = list(self._bg_items.values())
+                    self._bg_items = {}
+                    self._bg_rerun = False
+                if items:
+                    with contextlib.suppress(Exception):
+                        self.enrich_many(items)
+                with self._bg_lock:
+                    if not self._bg_items and not self._bg_rerun:
+                        self._bg_running = False
+                        return
+        finally:
+            with self._bg_lock:
+                self._bg_running = False
+
+    def enrich_many(self, items, client=None) -> int:
+        unique: dict[str, dict] = {}
+        for item in items or []:
+            unique.setdefault(self._key(item), item)
+        if not unique:
+            return 0
+        now_ts = self._clock().timestamp()
+        with self._lock:
+            pending = [
+                (key, item)
+                for key, item in unique.items()
+                if not self._entry_fresh(self._entries.get(key), now_ts)
+            ]
+        if not pending:
+            return 0
+        owned = client is None
+        if owned:
+            client = self._client_factory()
+        processed = 0
+        try:
+            for index, (key, item) in enumerate(pending):
+                now_ts = self._clock().timestamp()
+                with self._lock:
+                    if self._entry_fresh(self._entries.get(key), now_ts):
+                        continue
+                try:
+                    entry = self._fetch_metadata(client, item)
+                except Exception as exc:  # noqa: BLE001 - one bad page must not stop the queue
+                    entry = {"ok": False, "error": type(exc).__name__}
+                entry["fetched_at"] = int(self._clock().timestamp())
+                with self._lock:
+                    self._entries[key] = entry
+                    self._save_cache()
+                processed += 1
+                if self._request_interval and index < len(pending) - 1:
+                    time.sleep(self._request_interval)
+        finally:
+            if owned:
+                with contextlib.suppress(Exception):
+                    client.close()
+        return processed
+
+    def _tmdb_get(self, client, path: str, params: dict | None = None) -> dict:
+        query = dict(params or {})
+        headers = {"Accept": "application/json"}
+        if "." in self._tmdb_token:
+            headers["Authorization"] = f"Bearer {self._tmdb_token}"
+        else:
+            query["api_key"] = self._tmdb_token
+        response = client.get(TMDB_API_BASE + path, params=query, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        return payload if isinstance(payload, dict) else {}
+
+    def _tmdb_lookup(self, client, item: dict) -> dict:
+        if not self._tmdb_token:
+            return {}
+        source = str(item.get("source") or "")
+        fmt = str(item.get("format") or "").lower()
+        if source == "simkl":
+            media_types = ["movie" if fmt == "movie" else "tv"]
+        elif fmt == "movie":
+            media_types = ["movie"]
+        elif fmt == "tv":
+            media_types = ["tv"]
+        else:
+            media_types = ["tv", "movie"]
+        source_zh = str(item.get("title") or "").strip() if _has_cjk(item.get("title")) else ""
+        queries = self._candidate_queries(item, source_zh)
+        seen = set()
+        for query in queries[:3]:
+            key = _title_key(query)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            for media_type in media_types:
+                try:
+                    payload = self._tmdb_get(
+                        client,
+                        f"/3/search/{media_type}",
+                        {
+                            "query": query,
+                            "language": "zh-CN",
+                            "include_adult": "false",
+                        },
+                    )
+                except Exception:
+                    continue
+                rows = payload.get("results") if isinstance(payload.get("results"), list) else []
+                picked = self._pick_tmdb_result(rows, item, media_type)
+                if picked:
+                    return picked
+        return {}
+
+    def _pick_tmdb_result(self, rows: list[dict], item: dict, media_type: str) -> dict:
+        expected_titles = []
+        for value in (
+            item.get("title"),
+            item.get("original_title"),
+            item.get("english_title"),
+            item.get("native_title"),
+            *(item.get("search_titles") or []),
+        ):
+            value = str(value or "").strip()
+            if value:
+                expected_titles.append(value)
+        expected_year = _year_from_value(item.get("year"))
+        best = None
+        best_score = 0
+        for row in rows:
+            localized_title = str(row.get("name" if media_type == "tv" else "title") or "").strip()
+            original_title = str(row.get("original_name" if media_type == "tv" else "original_title") or "").strip()
+            overview = _clean_text(row.get("overview") or "", limit=1600)
+            if not (_has_cjk(localized_title) or _has_cjk(overview)):
+                continue
+            row_keys = {
+                key
+                for key in (_title_key(localized_title), _title_key(original_title))
+                if key
+            }
+            score = 0
+            for expected in expected_titles:
+                expected_key = _title_key(expected)
+                if not expected_key:
+                    continue
+                if expected_key in row_keys:
+                    score = max(score, 120)
+                for row_key in row_keys:
+                    if expected_key in row_key or row_key in expected_key:
+                        if min(len(expected_key), len(row_key)) >= 3:
+                            score = max(score, 70 if min(len(expected_key), len(row_key)) >= 5 else 45)
+            release = row.get("first_air_date" if media_type == "tv" else "release_date")
+            row_year = _year_from_value(release)
+            if expected_year and row_year:
+                difference = abs(expected_year - row_year)
+                if media_type == "movie":
+                    if difference == 0:
+                        score += 45
+                    elif difference <= 1:
+                        score += 25
+                    elif difference >= 3:
+                        score -= 35
+                else:
+                    # Simkl/AniList may point at a later season while TMDB's
+                    # first_air_date belongs to season one.
+                    if difference == 0:
+                        score += 30
+                    elif difference <= 2:
+                        score += 10
+                    elif difference >= 8:
+                        score -= 15
+            if score >= 60 and score > best_score:
+                best_score = score
+                best = row
+        if not best:
+            return {}
+        genre_map = _TMDB_TV_GENRES if media_type == "tv" else _TMDB_MOVIE_GENRES
+        genre_labels = []
+        for value in best.get("genre_ids") or []:
+            label = genre_map.get(int(value)) if isinstance(value, (int, float)) else None
+            if label:
+                genre_labels.append(label)
+        localized_title = str(best.get("name" if media_type == "tv" else "title") or "").strip()
+        original_title = str(best.get("original_name" if media_type == "tv" else "original_title") or "").strip()
+        overview = _clean_text(best.get("overview") or "", limit=1600)
+        result = {
+            "tmdb_id": best.get("id"),
+            "tmdb_media_type": media_type,
+            "tmdb_url": f"https://www.themoviedb.org/{media_type}/{best.get('id')}",
+            "tmdb_rating": round(float(best.get("vote_average") or 0), 1) or None,
+            "tmdb_votes": int(best.get("vote_count") or 0) or None,
+        }
+        if _has_cjk(localized_title):
+            result["title"] = localized_title
+        if _has_cjk(overview):
+            result["overview"] = overview
+        if genre_labels:
+            result["genres"] = genre_labels
+        if original_title:
+            result["tmdb_original_title"] = original_title
+        return result
+
+    def _fetch_metadata(self, client, item: dict) -> dict:
+        source = str(item.get("source") or "")
+        fmt = str(item.get("format") or "")
+        expected_type = ""
+        if source == "simkl":
+            expected_type = "movie" if fmt.lower() == "movie" else "tv"
+        elif source == "anilist":
+            expected_type = "movie" if fmt.upper() == "MOVIE" else "tv" if fmt.upper() == "TV" else ""
+
+        entry: dict = {"ok": False, "sources": []}
+        zh_title = str(item.get("title") or "").strip() if _has_cjk(item.get("title")) else ""
+        if source == "anilist" and not zh_title:
+            mikan = self._mikan_lookup(client, item)
+            if mikan:
+                zh_title = mikan["title"]
+                entry["title"] = zh_title
+                entry["mikan_id"] = mikan["id"]
+                entry["mikan_url"] = f"https://mikanime.tv/Home/Bangumi/{mikan['id']}"
+                entry["sources"].append("mikan")
+
+        if self._tmdb_token:
+            tmdb = self._tmdb_lookup(client, item)
+            if tmdb:
+                # AniList's Mikan title is usually season-specific; keep it.
+                # Simkl has no Chinese title of its own, so TMDB wins there.
+                if tmdb.get("title") and (source != "anilist" or not zh_title):
+                    entry["title"] = tmdb["title"]
+                    zh_title = tmdb["title"]
+                if tmdb.get("overview"):
+                    entry["overview"] = tmdb["overview"]
+                for field in (
+                    "genres",
+                    "tmdb_id",
+                    "tmdb_media_type",
+                    "tmdb_url",
+                    "tmdb_rating",
+                    "tmdb_votes",
+                    "tmdb_original_title",
+                ):
+                    if tmdb.get(field) and not entry.get(field):
+                        entry[field] = tmdb[field]
+                entry["sources"].append("tmdb")
+
+        has_zh_title = bool(zh_title or _has_cjk(entry.get("title")) or _has_cjk(item.get("title")))
+        if not (entry.get("overview") and has_zh_title):
+            for query in self._candidate_queries(item, zh_title)[:4]:
+                try:
+                    rows = self._douban_suggest(client, query)
+                except Exception:
+                    rows = []
+                ranked = self._rank_douban(rows, item)
+                for candidate in ranked[:3]:
+                    detail = self._douban_detail(client, candidate, expected_type)
+                    if not detail:
+                        continue
+                    # Keep an already resolved title/overview (Mikan or TMDB),
+                    # and only borrow the fields that are still missing.
+                    if detail.get("title") and not entry.get("title"):
+                        entry["title"] = detail["title"]
+                    if detail.get("overview") and not entry.get("overview"):
+                        entry["overview"] = detail["overview"]
+                    for field in (
+                        "genres",
+                        "region",
+                        "directors",
+                        "actors",
+                        "douban_rating",
+                        "douban_id",
+                        "douban_url",
+                        "episodes_total",
+                        "duration_minutes",
+                    ):
+                        if detail.get(field) and not entry.get(field):
+                            entry[field] = detail[field]
+                    entry["sources"].append("douban")
+                    break
+                if entry.get("douban_id"):
+                    break
+        entry["ok"] = bool(entry.get("overview"))
+        entry["tmdb_attempted"] = bool(self._tmdb_token)
+        return entry
+
+    def _mikan_lookup(self, client, item: dict) -> dict | None:
+        queries = []
+        for value in (
+            item.get("original_title"),
+            item.get("native_title"),
+            item.get("english_title"),
+        ):
+            value = str(value or "").strip()
+            if value and value not in queries:
+                queries.append(value)
+        for query in queries[:2]:
+            try:
+                response = client.get(MIKAN_SEARCH_URL, params={"searchStr": query})
+                response.raise_for_status()
+            except Exception:
+                continue
+            found = self._parse_mikan_search(response.text)
+            if found:
+                return found
+        return None
+
+    @staticmethod
+    def _parse_mikan_search(text: str) -> dict | None:
+        pattern = re.compile(r'<a[^>]+href="/Home/Bangumi/(\d+)"[^>]*>(.*?)</a>', re.S | re.I)
+        for match in pattern.finditer(text):
+            title_match = re.search(
+                r'<div[^>]*class="[^"]*an-text[^"]*"[^>]*title="([^"]+)"',
+                match.group(2),
+                re.I,
+            )
+            if not title_match:
+                continue
+            title = _clean_text(title_match.group(1))
+            if title and _has_cjk(title):
+                return {"id": match.group(1), "title": title}
+        return None
+
+    def _candidate_queries(self, item: dict, zh_title: str) -> list[str]:
+        values = []
+        if zh_title:
+            values.append(zh_title)
+        if str(item.get("source") or "") == "simkl":
+            values.extend([item.get("original_title"), item.get("title")])
+        else:
+            values.extend(
+                [
+                    item.get("original_title"),
+                    item.get("native_title"),
+                    item.get("english_title"),
+                    item.get("title"),
+                ]
+            )
+            values.extend(item.get("search_titles") or [])
+        result = []
+        seen = set()
+        for value in values:
+            value = str(value or "").strip()
+            key = _title_key(value)
+            if value and key and key not in seen:
+                seen.add(key)
+                result.append(value)
+        return result
+
+    def _douban_suggest(self, client, query: str) -> list[dict]:
+        now_ts = self._clock().timestamp()
+        with self._lock:
+            if now_ts < self._douban_backoff_until:
+                return []
+        response = client.get(DOUBAN_SUGGEST_URL, params={"q": query})
+        response.raise_for_status()
+        rows = response.json()
+        result = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        with self._lock:
+            if result:
+                self._douban_empty_streak = 0
+            else:
+                self._douban_empty_streak += 1
+                if self._douban_empty_streak >= self.DOUBAN_EMPTY_LIMIT:
+                    self._douban_backoff_until = now_ts + self.DOUBAN_BACKOFF
+        return result
+
+    def _rank_douban(self, rows: list[dict], item: dict) -> list[dict]:
+        expected_titles = []
+        for value in (
+            item.get("title"),
+            item.get("original_title"),
+            item.get("english_title"),
+            item.get("native_title"),
+            *(item.get("search_titles") or []),
+        ):
+            value = str(value or "").strip()
+            if value:
+                expected_titles.append(value)
+        expected_year = _year_from_value(item.get("year"))
+        scored = []
+        for row in rows:
+            if not re.fullmatch(r"\d{1,12}", str(row.get("id") or "")):
+                continue
+            sub_title = str(row.get("sub_title") or "")
+            row_title = str(row.get("title") or "")
+            row_keys = {key for key in (_title_key(sub_title), _title_key(row_title)) if key}
+            score = 0
+            for expected in expected_titles:
+                expected_key = _title_key(expected)
+                if not expected_key:
+                    continue
+                if expected_key in row_keys:
+                    score = max(score, 120)
+                for row_key in row_keys:
+                    if expected_key in row_key or row_key in expected_key:
+                        if min(len(expected_key), len(row_key)) >= 3:
+                            score = max(score, 70 if min(len(expected_key), len(row_key)) >= 5 else 45)
+            row_year = _year_from_value(row.get("year"))
+            if expected_year and row_year:
+                difference = abs(expected_year - row_year)
+                if difference == 0:
+                    score += 45
+                elif difference <= 1:
+                    score += 25
+                elif difference >= 3:
+                    score -= 25
+            if score >= 60:
+                scored.append((score, row))
+        scored.sort(key=lambda value: value[0], reverse=True)
+        return [row for _score, row in scored]
+
+    def _douban_detail(self, client, candidate: dict, expected_type: str) -> dict | None:
+        subject_id = str(candidate.get("id") or "")
+        if not re.fullmatch(r"\d{1,12}", subject_id):
+            return None
+        subject = None
+        try:
+            response = client.get(DOUBAN_ABSTRACT_URL, params={"subject_id": subject_id})
+            response.raise_for_status()
+            payload = response.json()
+            subject = payload.get("subject") if isinstance(payload, dict) else None
+            if isinstance(subject, dict) and subject.get("r"):
+                subject = None
+        except Exception:
+            subject = None
+        subtype = str((subject or {}).get("subtype") or "")
+        if expected_type == "movie" and subtype and subtype != "Movie":
+            return None
+        if expected_type == "tv" and subtype and subtype != "TV":
+            return None
+
+        mobile = {}
+        try:
+            response = client.get(
+                DOUBAN_MOBILE_URL.format(subject_id=subject_id),
+                headers={"User-Agent": MOBILE_BROWSER_UA, "Referer": "https://m.douban.com/"},
+            )
+            response.raise_for_status()
+            mobile = self._parse_douban_mobile(response.text)
+        except Exception:
+            mobile = {}
+
+        title = str(candidate.get("title") or mobile.get("title") or "").strip()
+        overview = str(mobile.get("overview") or "").strip()
+        if not title and not overview:
+            return None
+        result = {
+            "title": title,
+            "overview": overview,
+            "douban_id": subject_id,
+            "douban_url": f"https://movie.douban.com/subject/{subject_id}/",
+        }
+        if subject:
+            result["genres"] = [str(value) for value in (subject.get("types") or []) if str(value).strip()]
+            result["region"] = str(subject.get("region") or "")
+            result["directors"] = [str(value) for value in (subject.get("directors") or [])[:5]]
+            result["actors"] = [str(value) for value in (subject.get("actors") or [])[:8]]
+            rating = str(subject.get("rate") or "").strip()
+            result["douban_rating"] = rating or None
+            result["episodes_total"] = int(subject.get("episodes_count") or 0) or None
+            result["duration_minutes"] = _minutes_value(subject.get("duration"))
+        return result
+
+    @staticmethod
+    def _parse_douban_mobile(text: str) -> dict:
+        overview = ""
+        section = re.search(
+            r'<section[^>]*class="[^"]*subject-intro[^"]*"[^>]*>(.*?)</section>',
+            text,
+            re.S | re.I,
+        )
+        if section:
+            body = re.search(
+                r'<div[^>]*class="[^"]*bd[^"]*"[^>]*>(.*?)</div>',
+                section.group(1),
+                re.S | re.I,
+            )
+            if body:
+                overview = _clean_text(body.group(1), limit=0)
+        if not overview:
+            meta = re.search(
+                r'<meta[^>]+name="description"[^>]+content="([^"]*)"',
+                text,
+                re.I,
+            )
+            if meta:
+                overview = _clean_text(meta.group(1))
+                overview = re.sub(r"^[^：:]{1,80}简介[：:]\s*", "", overview).strip()
+        title = ""
+        heading = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', text, re.I)
+        if heading:
+            title = _clean_text(heading.group(1))
+            title = re.sub(r"\s+-\s+(电影|电视剧|综艺|纪录片|动画).*$", "", title).strip()
+        return {"overview": overview, "title": title}
+
+
 class FeaturedHub:
     """Merge the two reachable public sources into one daily category feed."""
 
-    def __init__(self, store, clock=None, anilist=None, simkl=None):
+    def __init__(
+        self,
+        store,
+        clock=None,
+        anilist=None,
+        simkl=None,
+        localizer=None,
+        auto_enrich=True,
+    ):
         self._clock = clock or _now_shanghai
         self.anilist = anilist or AniListFeatured(store, clock=self._clock)
         self.simkl = simkl or SimklFeatured(store, clock=self._clock)
+        self.localizer = localizer if localizer is not None else FeaturedLocalizer(store, clock=self._clock)
+        self.auto_enrich = bool(auto_enrich)
 
     def refresh_if_due(self):
         for source in (self.anilist, self.simkl):
             with contextlib.suppress(Exception):
                 source.refresh_if_due()
+        if self.auto_enrich:
+            with contextlib.suppress(Exception):
+                self.get_payload()
 
     def get_payload(self, force: bool = False):
         anilist = self.anilist.get_payload(force=force)
         simkl = self.simkl.get_payload(force=force)
-        categories = list(anilist.get("categories") or []) + list(simkl.get("categories") or [])
+        source_categories = list(anilist.get("categories") or []) + list(simkl.get("categories") or [])
+        if self.auto_enrich:
+            with contextlib.suppress(Exception):
+                self.localizer.start_background(
+                    [
+                        item
+                        for category in source_categories
+                        for item in (category.get("items") or [])
+                    ]
+                )
+        categories = []
+        for category in source_categories:
+            localized = dict(category)
+            localized["items"] = self.localizer.apply(category.get("items") or [])
+            categories.append(localized)
         order = {name: index for index, name in enumerate(FEATURED_CATEGORY_ORDER)}
         categories.sort(key=lambda category: order.get(category.get("id"), len(order)))
         errors = [value for value in (anilist.get("error"), simkl.get("error")) if value]
         dates = [value for value in (anilist.get("date"), simkl.get("date")) if value]
-        return {
+        payload = {
             "source": "anilist+simkl",
             "categories": categories,
             "date": max(dates) if dates else "",
@@ -685,3 +1586,8 @@ class FeaturedHub:
                 },
             },
         }
+        with contextlib.suppress(Exception):
+            payload["localization"] = self.localizer.status(
+                [item for category in categories for item in (category.get("items") or [])]
+            )
+        return payload

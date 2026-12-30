@@ -2,7 +2,7 @@
 
 把本仓库拖进你的 AI 编程工具（Antigravity / Cursor / Codex）时，AI 可通过本文件快速定位核心模块并安全扩展功能。
 
-> X_Cue 0.3.1 是 Cue 的迅雷改版：原 115 网盘接入（`p115.py`、扫码/目录 API、网页绑定流程）已移除。下载器只有 `xunlei.py`（官方迅雷 NAS 客户端 LocalNas）和可选旧版 `cd2.py`。不要重新引入 115 登录、Cookie 或云盘离线接口。
+> X_Cue 0.4.0 是 Cue 的迅雷改版：原 115 网盘接入（`p115.py`、扫码/目录 API、网页绑定流程）已移除。下载器只有 `xunlei.py`（官方迅雷 NAS 客户端 LocalNas）和可选旧版 `cd2.py`。不要重新引入 115 登录、Cookie 或云盘离线接口。
 
 ## 一、设计约束
 
@@ -14,8 +14,8 @@
 
 - `cinebridge/engine.py`：核心调度引擎（检索缓存、豆瓣基线与增量同步、自动按设置优选画质、后台定时轮询线程）。
   - 想改「豆瓣多用户 Follow」或「历史高分电影自动归档」：从 `Engine` 的同步循环与 `DoubanSource` 切入。
-- `cinebridge/featured.py`：精选页公共数据层。AniList 提供动画分类与新番日历，Simkl 提供电影/剧集趋势；每日按自然日写入 SQLite 缓存，并校验/代理 AniList、Simkl 图片。
-- `cinebridge/mikan.py`：Mikan Project 公开 RSS 追番，解析种子/单集信息、按集去重、按画质偏好提交下载器；不保存 Mikan 账号密码。精选与追番均不依赖 TMDB。
+- `cinebridge/featured.py`：精选页公共数据层。AniList 提供动画分类与新番日历，Simkl 提供电影/剧集趋势；每日按自然日写入 SQLite 缓存，并校验/代理 AniList、Simkl 图片。`FeaturedLocalizer` 另存中文标题/简介缓存：配置 `TMDB_READ_ACCESS_TOKEN` 时优先使用 `api.tmdb.org` 的 TMDB 中文资料，否则低优先级尝试 Mikan/豆瓣；令牌只从环境变量读取，不能入库、打印或写入仓库。
+- `cinebridge/mikan.py`：Mikan Project 公开 RSS 追番，解析种子/单集信息、按集去重、按画质偏好提交下载器；不保存 Mikan 账号密码。榜单与追番本身不要求 TMDB；中文元数据才可选使用 TMDB。
 - `cinebridge/connectors.py`：片单源与检索源协议层（`DoubanSource`、`GatewaySource`、`AlistSource`、`JsonSource` 以及画质打分优选函数 `choose_candidate`）。
   - 想自定义画质优先级（例如优先 `1080P` 小体积、或强制要求带 `中文字幕` / `杜比视界`）：直接调整 `choose_candidate`。
 - `cinebridge/xunlei.py` / `cinebridge/cd2.py`：下载器实现层。
@@ -23,4 +23,4 @@
   - `xunlei.py` 每次从官方迅雷客户端页面读取临时 `pan-auth`，不写入数据库或日志；新增敏感字段时必须同步更新核心的脱敏逻辑和测试。
 - `cinebridge/app.py`：FastAPI 本地 HTTP 接口与鉴权中间件（含 `/api/shortcut/*` 手机侧键识屏接口与脱敏诊断导出）。
 - `cinebridge/static/`：120Hz 弹簧物理 3D Cover Flow 海报舞台、搜索抽屉与设置弹窗前端实现。
-- `scripts/`：macOS / Linux (`install.sh`, `X_Cue-Mac.command`) 与 Windows (`install.ps1`, `X_Cue-Windows.bat`) 安装脚本，已指向 X_Cue 仓库；X_Cue 0.3.1 优先使用 Docker。
+- `scripts/`：macOS / Linux (`install.sh`, `X_Cue-Mac.command`) 与 Windows (`install.ps1`, `X_Cue-Windows.bat`) 安装脚本，已指向 X_Cue 仓库；X_Cue 0.4.0 优先使用 Docker。

@@ -12,6 +12,7 @@ services:
       - CUE_SOURCE_KIND=${CUE_SOURCE_KIND:-gateway}
       - CUE_SOURCE_TOKEN=${CUE_SOURCE_TOKEN:-}
       - CUE_SOURCE_ROOT=${CUE_SOURCE_ROOT:-/}
+      - TMDB_READ_ACCESS_TOKEN=${TMDB_READ_ACCESS_TOKEN:-}
     volumes:
       - x-cue-data:/data
     extra_hosts:

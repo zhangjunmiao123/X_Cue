@@ -315,6 +315,7 @@ def test_featured_hub_merges_sources_in_display_order(tmp_path):
         clock=Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH)),
         anilist=anilist,
         simkl=simkl,
+        auto_enrich=False,
     )
     payload = hub.get_payload()
     assert [category["id"] for category in payload["categories"]] == [
@@ -417,3 +418,10 @@ def test_frontend_contains_featured_and_mikan_surfaces():
     assert "电影精选" not in js
     assert "FEATURED_FILMS" not in js
     assert "featured-empty" in css
+    assert "items.slice(0, 10)" not in js
+    assert "Mikan 追番 →" not in js
+    assert "open-featured-detail" in js
+    assert "featured-detail-dialog" in html
+    assert 'id="featured-detail-dialog"' in html
+    assert "overflow-y: auto" in css
+    assert "nth-child(n + 7)" not in css

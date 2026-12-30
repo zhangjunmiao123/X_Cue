@@ -18,6 +18,8 @@
   const drawerContent = $("#drawer-content");
   const dialogEl = $("#dialog");
   const dialogContent = $("#dialog-content");
+  const featuredDialog = $("#featured-detail-dialog");
+  const featuredDialogBody = $("#featured-detail-body");
   const modePill = $("#mode-pill");
   const modeDot = $("#mode-dot");
   const modeLabel = $("#mode-label");
@@ -1411,12 +1413,168 @@
         rating: raw.rating || null,
         originalTitle: original,
         overview: raw.overview || "",
+        overviewLang: raw.overview_lang || "en",
+        localized: Boolean(raw.localized),
+        localizationSources: Array.isArray(raw.localization_sources) ? raw.localization_sources : [],
+        genreLabels: Array.isArray(raw.genre_labels) ? raw.genre_labels.filter(Boolean) : [],
+        statusLabel: raw.status_label || "",
+        episodesTotal: Number(raw.episodes_total) || 0,
+        durationMinutes: Number(raw.duration_minutes) || 0,
+        studio: raw.studio || "",
+        country: raw.country || "",
+        votes: Number(raw.votes) || 0,
+        popularity: Number(raw.popularity) || 0,
+        favourites: Number(raw.favourites) || 0,
+        directors: Array.isArray(raw.directors) ? raw.directors.filter(Boolean) : [],
+        actors: Array.isArray(raw.actors) ? raw.actors.filter(Boolean) : [],
+        doubanRating: raw.douban_rating || "",
+        doubanUrl: raw.douban_url || "",
+        tmdbRating: raw.tmdb_rating || null,
+        tmdbVotes: Number(raw.tmdb_votes) || 0,
+        tmdbUrl: raw.tmdb_url || "",
+        sourceSiteUrl: raw.site_url || "",
+        sourceMaterialLabel: raw.source_material_label || "",
+        source: raw.source || category.source || "",
         banner: raw.banner || "",
         isSchedule,
         episode: raw.episode || 0,
         airingAt: raw.airing_at || 0,
       };
     });
+  }
+
+  function featuredFactsText(item) {
+    if (!item) return "";
+    const parts = [];
+    if (item.year) parts.push(String(item.year));
+    if (item.formatLabel) parts.push(item.formatLabel);
+    if (item.statusLabel && item.formatLabel !== "电影") parts.push(item.statusLabel);
+    if (item.episodesTotal) parts.push(`${item.episodesTotal} 集`);
+    if (item.durationMinutes) parts.push(`${item.durationMinutes} 分钟`);
+    if (item.genreLabels?.length) parts.push(item.genreLabels.slice(0, 3).join(" / "));
+    if (item.studio) parts.push(item.studio);
+    return parts.join(" · ");
+  }
+
+  function featuredDetailFacts(item) {
+    const rows = [];
+    const add = (label, value) => {
+      const text = String(value ?? "").trim();
+      if (text) rows.push([label, text]);
+    };
+    add("年份", item.year);
+    add("形式", item.formatLabel);
+    if (item.statusLabel && item.formatLabel !== "电影") add("状态", item.statusLabel);
+    if (item.episodesTotal) add("集数", `${item.episodesTotal} 集`);
+    if (item.durationMinutes) add(item.formatLabel === "电影" ? "片长" : "单集时长", `${item.durationMinutes} 分钟`);
+    if (item.rating) add("评分", `${Number(item.rating).toFixed(1)} / 10`);
+    add("豆瓣评分", item.doubanRating);
+    if (item.tmdbRating) add("TMDB 评分", `${Number(item.tmdbRating).toFixed(1)} / 10`);
+    if (item.tmdbVotes) add("TMDB 评分数", item.tmdbVotes.toLocaleString("zh-CN"));
+    if (item.votes) add("评分人数", item.votes.toLocaleString("zh-CN"));
+    if (item.popularity) add("AniList 人气", item.popularity.toLocaleString("zh-CN"));
+    if (item.favourites) add("AniList 收藏", item.favourites.toLocaleString("zh-CN"));
+    add("制作 / 播出", item.studio);
+    add("地区", item.country);
+    if (item.genreLabels?.length) add("题材", item.genreLabels.join(" / "));
+    add("原作", item.sourceMaterialLabel);
+    if (item.directors?.length) add("导演", item.directors.join(" / "));
+    if (item.actors?.length) add("主演", item.actors.slice(0, 6).join(" / "));
+    return rows;
+  }
+
+  function featuredDetailHtml(item) {
+    const sourceName = item.source === "anilist" ? "AniList" : item.source === "simkl" ? "Simkl" : "榜单";
+    const safeUrl = (value) => (/^https:\/\//i.test(String(value || "")) ? String(value) : "");
+    const sourceUrl = safeUrl(item.sourceSiteUrl);
+    const doubanUrl = safeUrl(item.doubanUrl);
+    const tmdbUrl = safeUrl(item.tmdbUrl);
+    const overview = String(item.overview || "").trim() || "暂无简介。";
+    const original = String(item.originalTitle || "").trim();
+    const chips = [];
+    if (item.year) chips.push(String(item.year));
+    if (item.formatLabel) chips.push(item.formatLabel);
+    if (item.rating) chips.push(`★ ${Number(item.rating).toFixed(1)}`);
+    if (item.doubanRating) chips.push(`豆瓣 ${item.doubanRating}`);
+    const facts = featuredDetailFacts(item)
+      .map(
+        ([label, value]) =>
+          `<div class="featured-detail-fact"><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`
+      )
+      .join("");
+    const localizerNames = (item.localizationSources || []).map((source) =>
+      source === "douban" ? "豆瓣" : source === "mikan" ? "Mikan" : source === "tmdb" ? "TMDB" : source
+    );
+    let localNote = `榜单排名与海报来自 ${sourceName}。`;
+    if (item.overviewLang === "zh") {
+      localNote = `中文标题与简介来自 ${[...new Set(localizerNames)].join(" / ") || "公开资料"}；${localNote}`;
+    } else if (item.localized) {
+      localNote = `中文标题来自 ${[...new Set(localizerNames)].join(" / ") || "公开资料"}；暂无中文简介，${localNote}`;
+    } else {
+      localNote = `暂无中文资料，当前显示 ${sourceName} 原文；${localNote}`;
+    }
+    return `
+      <div class="featured-detail-hero">
+        ${
+          item.poster
+            ? `<img class="featured-detail-poster" src="${esc(item.poster)}" alt="" loading="lazy" />`
+            : ""
+        }
+        <div class="featured-detail-copy">
+          <div class="featured-detail-kicker">${esc(sourceName)} · 第 ${Number(item.rank) || 1} 名</div>
+          <h2 class="featured-detail-title" id="featured-detail-title">${esc(item.title)}</h2>
+          ${
+            original && original.toLowerCase() !== String(item.title || "").toLowerCase()
+              ? `<p class="featured-detail-original">原名：${esc(original)}</p>`
+              : ""
+          }
+          <div class="featured-detail-chips">${chips.map((chip) => `<span class="featured-detail-chip">${esc(chip)}</span>`).join("")}</div>
+          ${
+            sourceUrl || doubanUrl || tmdbUrl
+              ? `<div class="featured-detail-links">${
+                  sourceUrl
+                    ? `<a href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(sourceName)} 条目 ↗</a>`
+                    : ""
+                }${
+                  doubanUrl
+                    ? `<a href="${esc(doubanUrl)}" target="_blank" rel="noopener noreferrer">豆瓣条目 ↗</a>`
+                    : ""
+                }${
+                  tmdbUrl
+                    ? `<a href="${esc(tmdbUrl)}" target="_blank" rel="noopener noreferrer">TMDB 条目 ↗</a>`
+                    : ""
+                }</div>`
+              : ""
+          }
+        </div>
+      </div>
+      ${facts ? `<dl class="featured-detail-facts">${facts}</dl>` : ""}
+      <section class="featured-detail-synopsis">
+        <h3>剧情简介</h3>
+        <p>${esc(overview)}</p>
+        <small>${esc(localNote)}</small>
+      </section>`;
+  }
+
+  function currentFeaturedCenterItem() {
+    if (activeDeckKey() !== "featured") return null;
+    const items = currentDeckItems();
+    if (!items.length) return null;
+    let index = Number(state.phys.activeCenterIdx);
+    if (!Number.isInteger(index) || index < 0) index = Math.round(state.phys.pos);
+    return items[wrapIndex(index, items.length)] || null;
+  }
+
+  function openFeaturedDetail() {
+    const item = currentFeaturedCenterItem();
+    if (!item || !featuredDialog || !featuredDialogBody) return;
+    featuredDialogBody.innerHTML = featuredDetailHtml(item);
+    if (!featuredDialog.open) featuredDialog.showModal();
+    featuredDialogBody.scrollTop = 0;
+  }
+
+  function closeFeaturedDetail() {
+    if (featuredDialog?.open) featuredDialog.close();
   }
 
   function buildMineDeck() {
@@ -2069,18 +2227,36 @@
         }
       }
       const boardRows = contentEl.querySelectorAll(".featured-board-item");
+      let activeBoardRow = null;
       boardRows.forEach((row) => {
-        row.classList.toggle("is-active", Number(row.dataset.index) === nearestIdx);
+        const active = Number(row.dataset.index) === nearestIdx;
+        row.classList.toggle("is-active", active);
+        if (active) activeBoardRow = row;
       });
+      const boardList = contentEl.querySelector(".featured-board-list");
+      if (boardList && activeBoardRow) {
+        // Keep the focused row visible without scrolling the page or stealing
+        // the user's manual position on the rest of the list.
+        const listRect = boardList.getBoundingClientRect();
+        const rowRect = activeBoardRow.getBoundingClientRect();
+        const padding = 4;
+        if (rowRect.top < listRect.top + padding) {
+          boardList.scrollTop -= listRect.top + padding - rowRect.top;
+        } else if (rowRect.bottom > listRect.bottom - padding) {
+          boardList.scrollTop += rowRect.bottom - (listRect.bottom - padding);
+        }
+      }
+      const boardCurrent = $("#featured-board-current");
+      if (boardCurrent) boardCurrent.textContent = String(nearestIdx + 1);
       const synopsisEl = $("#featured-synopsis");
       if (synopsisEl) {
-        const original = String(centerItem.originalTitle || "").trim();
-        const originalLine =
-          original && original.toLowerCase() !== String(centerItem.title || "").toLowerCase()
-            ? original
-            : "";
-        const overview = String(centerItem.overview || "").trim();
-        synopsisEl.textContent = [originalLine, overview].filter(Boolean).join(" · ");
+        synopsisEl.textContent = String(centerItem.overview || "").trim();
+      }
+      const factsEl = $("#featured-facts");
+      if (factsEl) {
+        const factsText = featuredFactsText(centerItem);
+        factsEl.textContent = factsText;
+        factsEl.hidden = !factsText;
       }
       if (keyOrIdxChanged) {
         applyAmbientForItem(centerItem, centerEntry?.img, firstInit);
@@ -2300,8 +2476,7 @@
   }
 
   function renderFeaturedBoardHtml(items, category) {
-    const top = items.slice(0, 10);
-    const rows = top
+    const rows = items
       .map(
         (item, index) => `
           <li class="featured-board-item" data-index="${index}">
@@ -2322,9 +2497,6 @@
           </li>`
       )
       .join("");
-    const mikanButton = state.data?.demo_mode
-      ? ""
-      : `<button type="button" class="featured-board-link" data-action="open-mikan">Mikan 追番 →</button>`;
     return `
       <aside class="featured-board" aria-label="${esc(category.board_title)}">
         <div class="featured-board-head">
@@ -2332,12 +2504,12 @@
             <div class="featured-board-eyebrow">${esc(category.eyebrow || "DAILY RANKING")}</div>
             <h2 class="featured-board-heading-title">${esc(category.board_title)}</h2>
           </div>
-          <span class="featured-board-count num">${top.length}<span>/${items.length}</span></span>
+          <span class="featured-board-count num"><b id="featured-board-current">1</b><span>/${items.length}</span></span>
         </div>
         <ol class="featured-board-list">${rows}</ol>
         <div class="featured-board-foot">
           <span>${esc(featuredSourceSummary(category))}</span>
-          ${mikanButton}
+          <span class="featured-board-hint">上下滚动查看全部 ${items.length} 部</span>
         </div>
       </aside>`;
   }
@@ -2398,7 +2570,11 @@
                 <div class="featured-layout">
                   <div class="featured-stage-col">
                     ${stageMarkup}
-                    <p class="featured-synopsis" id="featured-synopsis"></p>
+                    <div class="featured-synopsis-wrap">
+                      <p class="featured-synopsis" id="featured-synopsis"></p>
+                      <p class="featured-facts" id="featured-facts" hidden></p>
+                      <button type="button" class="featured-detail-link" data-action="open-featured-detail">展开简介与更多资料 ›</button>
+                    </div>
                   </div>
                   ${renderFeaturedBoardHtml(items, activeCategory)}
                 </div>
@@ -4600,6 +4776,10 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
+      } else if (action === "open-featured-detail") {
+        openFeaturedDetail();
+      } else if (action === "close-featured-detail") {
+        closeFeaturedDetail();
       } else if (action === "open-mikan") {
         openMikanDrawer();
       } else if (action === "close-dialog") {
@@ -5509,6 +5689,19 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     e.preventDefault();
     closeDialog();
   });
+
+  let featuredDialogDownTarget = null;
+  if (featuredDialog) {
+    featuredDialog.addEventListener("pointerdown", (e) => {
+      featuredDialogDownTarget = e.target;
+    });
+    featuredDialog.addEventListener("click", (e) => {
+      if (e.target === featuredDialog && featuredDialogDownTarget === featuredDialog) {
+        closeFeaturedDetail();
+      }
+      featuredDialogDownTarget = null;
+    });
+  }
 
   openSettingsBtn.addEventListener("click", () => openSettingsDialog());
   modePill.addEventListener("click", () => openSettingsDialog());
