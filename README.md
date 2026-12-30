@@ -189,6 +189,8 @@ X_Cue 不把迅雷令牌写入 `connections` 配置或 SQLite；每次请求时�
 
 ### 启用 TMDB 中文资料（推荐）
 
+![X_Cue 设置页的 TMDB 令牌输入框](docs/tmdb-settings-0.5.1.jpg)
+
 1. 在 TMDB 账号的 API 设置中生成或重置一个 **API Read Access Token（v4）**，或使用 v3 API Key；
 2. 打开 X_Cue **设置 → 3. TMDB 中文资料**，把令牌粘贴到密码框并点“保存并应用”。X_Cue 会先调用 TMDB 验证令牌，成功后立即生效并开始补全中文标题与简介；保存的值只用 Fernet 加密后写入本地数据目录，界面不会回显；
 3. 也可以继续用环境变量 `TMDB_READ_ACCESS_TOKEN` 作为备用。优先级为：**设置页本地令牌 > 环境变量**；点“清除本地令牌”后会回退到环境变量（没有环境变量时则停用 TMDB）。`compose.yaml` 与 `docker-compose.fnos.yml` 已声明该变量的透传，**不要把令牌写进仓库、Compose 文件或聊天记录**；
