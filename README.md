@@ -4,7 +4,7 @@
 
 保留 Cue 的豆瓣「想看」、3D 海报舞台、纯复制磁力、iPhone 侧键识屏和本地加密存储；新增迅雷下载、AniList/Simkl 每日精选与 Mikan 追番自动下载。
 
-![X_Cue 0.6.1 精选页实机预览](docs/featured-0.6.0.jpg)
+![X_Cue 0.6.2 精选页实机预览](docs/featured-0.6.0.jpg)
 
 > 项目主页：[zhangjunmiao123/X_Cue](https://github.com/zhangjunmiao123/X_Cue)
 >
@@ -196,7 +196,7 @@ X_Cue 不把迅雷令牌写入 `connections` 配置或 SQLite；每次请求时�
 1. 在 TMDB 账号的 API 设置中生成或重置一个 **API Read Access Token（v4）**，或使用 v3 API Key；
 2. 打开 X_Cue **设置 → 3. TMDB 中文资料**，把令牌粘贴到密码框并点“保存并应用”。X_Cue 会先调用 TMDB 验证令牌，成功后立即生效并开始补全中文标题与简介；保存的值只用 Fernet 加密后写入本地数据目录，界面不会回显；
 3. 也可以继续用环境变量 `TMDB_READ_ACCESS_TOKEN` 作为备用。优先级为：**设置页本地令牌 > 环境变量**；点“清除本地令牌”后会回退到环境变量（没有环境变量时则停用 TMDB）。`compose.yaml` 与 `docker-compose.fnos.yml` 已声明该变量的透传，**不要把令牌写进仓库、Compose 文件或聊天记录**；
-4. `/api/cue/featured` 的 `localization.tmdb_configured` / `localization.token_source` 与 `/api/cue/state` 的 `tmdb` 字段可确认当前来源，两者都不会返回令牌本身。后台补全时会先取简体中文，标题或简介仍缺中文时再尝试繁体中文（`zh-TW` / `zh-HK`）；若所有中文都缺失，说明该条目在源数据中暂无中文资料，不是前端缓存未刷新。
+4. `/api/cue/featured` 的 `localization.tmdb_configured` / `localization.token_source` 与 `/api/cue/state` 的 `tmdb` 字段可确认当前来源，两者都不会返回令牌本身。后台补全时会先取简体中文，标题或简介仍缺中文时再尝试繁体中文（`zh-TW` / `zh-HK`），并在本地化标题与原片名不一致时用英文标题确认 TMDB ID 后回填中文；若所有中文都缺失，说明该条目在源数据中暂无中文资料，不是前端缓存未刷新。
 
 > 当前 NAS 访问豆瓣公开页面会被限流；动画仍会尝试通过 Mikan 获取中文标题，但电影/剧集的中文资料只在 TMDB 配置后才比较可靠。设置页令牌和环境变量令牌都不会被写入仓库或服务日志；设置页保存的令牌在本地数据库中只保存加密密文。
 
@@ -220,7 +220,7 @@ cinebridge download <resource-id> --to <connection-id>
 PYTHONUTF8=1 .venv/bin/python -m pytest -q
 ```
 
-本次开发环境（Windows / Python 3.12 / Node 20+ 在 PATH 中）的结果为：**162 passed, 1 skipped**。测试覆盖：
+本次开发环境（Windows / Python 3.12 / Node 20+ 在 PATH 中）的结果为：**164 passed, 1 skipped**。测试覆盖：
 
 - `tests/test_xunlei.py`：页面令牌读取、配额解析、请求头 `pan-auth`、提交体、去重、状态映射、401 后刷新、错误脱敏、API 连接保存/测试/解绑、引擎完成判定、前端使用“迅雷下载”而不再使用本机 `magnet:` 下载器；
 - `tests/test_xunlei.py` 还覆盖豆瓣「想看」的新增条目在迅雷自动模式下是否被加入启用中的迅雷连接。
@@ -245,7 +245,7 @@ PYTHONUTF8=1 .venv/bin/python -m pytest -q
 
 ## 已知限制
 
-- X_Cue 0.6.1 **不创建迅雷云盘离线任务**，只操作官方迅雷 NAS 客户端的设备下载任务；
+- X_Cue 0.6.2 **不创建迅雷云盘离线任务**，只操作官方迅雷 NAS 客户端的设备下载任务；
 - 不提供网盘文件/目录浏览器；X_Cue 只能选择迅雷客户端已配置且已有路径 ID 的下载目录；
 - 当前官方迅雷 NAS 客户端不支持通过本地接口暂停/继续任务；X_Cue 任务面板提供查看和删除，删除任务不一定删除已下载文件；
 - 迅雷任务列表接口没有原生的速度/ETA 字段；X_Cue 面板中的速度和 ETA 是根据进度、文件大小和采样时间估算的，首轮刷新可能暂缺且可能不准确；
@@ -257,7 +257,7 @@ PYTHONUTF8=1 .venv/bin/python -m pytest -q
 - 不绕过迅雷账号配额、会员限制或客户端验证；
 - 官方迅雷本机接口未公开，升级后可能需要重新适配；
 - 迅雷客户端必须保持运行且已登录；
-- 仓库中原有的上游桌面端/套件打包脚本（macOS/Windows/fnOS 原生包）未随 X_Cue 0.6.1 重新打包和验证；本项目当前推荐 Docker 部署。原 Cue 的这些入口仍在仓库中作为上游代码保留，安装时请认准本仓库源码构建的镜像/容器。
+- 仓库中原有的上游桌面端/套件打包脚本（macOS/Windows/fnOS 原生包）未随 X_Cue 0.6.2 重新打包和验证；本项目当前推荐 Docker 部署。原 Cue 的这些入口仍在仓库中作为上游代码保留，安装时请认准本仓库源码构建的镜像/容器。
 - `scripts/` 下的安装器已改为指向 X_Cue 仓库并使用 X_Cue 版本检查，但本轮只验证了语法与仓库指向，未在 macOS / Windows 实机运行；飞牛 NAS 请直接使用 Docker Compose。
 
 ## 许可与署名

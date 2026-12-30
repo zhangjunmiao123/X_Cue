@@ -36,7 +36,7 @@ MIKAN_SEARCH_URL = "https://mikanime.tv/Home/Search"
 TMDB_API_BASE = "https://api.tmdb.org"
 TMDB_TOKEN_ENVS = ("X_CUE_TMDB_TOKEN", "TMDB_READ_ACCESS_TOKEN")
 TMDB_TOKEN_SETTING = "tmdb_read_access_token_encrypted"
-TMDB_LOCALE_VERSION = 2
+TMDB_LOCALE_VERSION = 3
 
 
 def _board_title_with_count(title: str, count: int) -> str:
@@ -419,7 +419,7 @@ def _has_cjk(text) -> bool:
 def _title_key(text) -> str:
     value = str(text or "").casefold()
     value = re.sub(r"\b(the|a|an)\b", " ", value)
-    return re.sub(r"[^0-9a-z\u3400-\u4dbf\u4e00-\u9fff]+", "", value)
+    return re.sub(r"[^0-9a-z\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+", "", value)
 
 
 def _year_from_value(value) -> int | None:
@@ -1646,6 +1646,7 @@ class FeaturedLocalizer:
             seen.add(key)
             for media_type in media_types:
                 best: dict = {}
+                localized_rows: dict[str, list[dict]] = {}
                 for language in ("zh-CN", "zh-TW", "zh-HK"):
                     try:
                         payload = self._tmdb_get(
@@ -1660,6 +1661,7 @@ class FeaturedLocalizer:
                     except Exception:
                         continue
                     rows = payload.get("results") if isinstance(payload.get("results"), list) else []
+                    localized_rows[language] = rows
                     picked = self._pick_tmdb_result(rows, item, media_type)
                     if not picked:
                         # zh-CN 都找不到候选时，换繁体语言不会得到新的候选集。
@@ -1672,6 +1674,43 @@ class FeaturedLocalizer:
                     # 已拿到完整中文标题与简介时，不再请求繁体中文兜底。
                     if _has_cjk(best.get("title")) and _has_cjk(best.get("overview")):
                         break
+                if (
+                    localized_rows.get("zh-CN")
+                    and not (_has_cjk(best.get("title")) and _has_cjk(best.get("overview")))
+                ):
+                    # 中文标题/原名与 TMDB 的本地化标题不一致时，用英文标题确认 TMDB ID，
+                    # 再从已取得的中文搜索结果中取回同一条目的中文标题与简介。
+                    try:
+                        payload = self._tmdb_get(
+                            client,
+                            f"/3/search/{media_type}",
+                            {
+                                "query": query,
+                                "language": "en-US",
+                                "include_adult": "false",
+                            },
+                        )
+                    except Exception:
+                        payload = {}
+                    rows = payload.get("results") if isinstance(payload.get("results"), list) else []
+                    picked = self._pick_tmdb_result(rows, item, media_type)
+                    target_id = picked.get("tmdb_id") if picked else None
+                    if target_id:
+                        for language in ("zh-CN", "zh-TW", "zh-HK"):
+                            target_row = next(
+                                (
+                                    row
+                                    for row in localized_rows.get(language, [])
+                                    if isinstance(row, dict) and row.get("id") == target_id
+                                ),
+                                None,
+                            )
+                            if target_row is None:
+                                continue
+                            localized = self._tmdb_row_result(target_row, media_type)
+                            for field, value in localized.items():
+                                if value and (field in ("title", "overview") or not best.get(field)):
+                                    best[field] = value
                 if best:
                     return best
         return {}
@@ -1736,6 +1775,10 @@ class FeaturedLocalizer:
                 best = row
         if not best:
             return {}
+        return self._tmdb_row_result(best, media_type)
+
+    @staticmethod
+    def _tmdb_row_result(best: dict, media_type: str) -> dict:
         genre_map = _TMDB_TV_GENRES if media_type == "tv" else _TMDB_MOVIE_GENRES
         genre_labels = []
         for value in best.get("genre_ids") or []:

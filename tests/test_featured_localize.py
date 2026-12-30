@@ -17,6 +17,7 @@ from cinebridge.featured import (
     _media_item,
     _minutes_value,
     _season_number,
+    _title_key,
 )
 
 
@@ -642,6 +643,64 @@ def test_tmdb_locale_falls_back_to_traditional_chinese_when_simplified_is_incomp
     localized = localizer.apply([_simkl_item()])[0]
     assert localized["title"] == "沙丘：第三部"
     assert localized["overview"] == "保羅踏上第三部旅程。"
+
+
+def test_tmdb_uses_english_search_to_match_localized_result_id(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+    languages = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        language = request.url.params["language"]
+        languages.append(language)
+        if language == "en-US":
+            row = {
+                "id": 7,
+                "name": "The Are Murders",
+                "original_name": "Åre morden",
+                "overview": "English overview.",
+                "first_air_date": "2025-01-01",
+                "vote_average": 7.5,
+                "vote_count": 321,
+            }
+        else:
+            row = {
+                "id": 7,
+                "name": "奥斯陆谋杀案",
+                "original_name": "Åre morden",
+                "overview": "奥斯陆发生的一起谋杀案。",
+                "first_air_date": "2025-01-01",
+                "vote_average": 7.5,
+                "vote_count": 321,
+            }
+        return httpx.Response(200, json={"results": [row]})
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="eyJtest.token.value",
+    )
+    item = {
+        "id": 77,
+        "source": "simkl",
+        "format": "tv",
+        "title": "The Are Murders",
+        "original_title": "The Are Murders",
+        "english_title": "The Are Murders",
+        "native_title": "",
+        "search_titles": ["The Are Murders"],
+        "year": 2025,
+    }
+    assert localizer.enrich_many([item]) == 1
+    assert languages == ["zh-CN", "en-US"]
+    localized = localizer.apply([item])[0]
+    assert localized["title"] == "奥斯陆谋杀案"
+    assert localized["overview"] == "奥斯陆发生的一起谋杀案。"
+
+
+def test_title_key_preserves_japanese_kana():
+    assert _title_key("となりのトトロ") == "となりのトトロ"
 
 
 def test_localizer_parallel_batch_completes_large_queue(tmp_path):
