@@ -3343,9 +3343,32 @@
 
   function stepFeaturedGenre(direction) {
     const group = activeFeaturedGroup();
+    if (group?.id === "douban") {
+      stepDoubanGenre(direction);
+      return;
+    }
     const genres = featuredCategories()
       .filter((category) => !group || (category.group || "") === group.id)
       .slice(3);
+    if (!genres.length) return;
+    const currentIndex = genres.findIndex((category) => category.id === state.featuredCategory);
+    const step = direction < 0 ? -1 : 1;
+    const nextIndex =
+      currentIndex < 0
+        ? step > 0
+          ? 0
+          : genres.length - 1
+        : (currentIndex + step + genres.length) % genres.length;
+    switchFeaturedCategory(genres[nextIndex].id);
+  }
+
+  function stepDoubanGenre(direction) {
+    const group = activeFeaturedGroup();
+    if (group?.id !== "douban") return;
+    // 豆瓣推荐固定有 6 个二级标签，更多类型从第 7 个分类开始。
+    const genres = featuredCategories()
+      .filter((category) => (category.group || "") === "douban")
+      .slice(6);
     if (!genres.length) return;
     const currentIndex = genres.findIndex((category) => category.id === state.featuredCategory);
     const step = direction < 0 ? -1 : 1;
