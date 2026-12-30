@@ -607,28 +607,49 @@ def test_task_target_is_persisted_and_replaced_on_requeue(tmp_path):
     assert store.task(first["id"])["status"] == "queued"
 
 
-def test_mikan_embed_keeps_original_css_js_and_removes_header_ads():
+def test_mikan_embed_redesigns_page_without_upstream_css_js_or_ads():
     raw = """
     <html><head><link rel="stylesheet" href="/css/mikan.min.css"/></head><body>
       <div id="sk-header">站点导航</div>
       <div id="sk-container" class="container hidden-sm">
-        <h1>Candy Caries</h1>
-        <script>alert('x')</script>
-        <a href="https://equity.tmall.com/tm?ad=1"><img src="/images/SSWJ/ad.jpg"/></a>
-        <div class="popover">订阅设置</div>
-        <a href="/Home/Bangumi/4056">Mikan 条目</a>
+        <div class="leftbar-container">
+          <div class="bangumi-poster" style="background-image:url('/images/Bangumi/candy.jpg');"></div>
+          <p class="bangumi-title">Candy Caries</p>
+          <p class="bangumi-info">放送开始：2026/01/01</p>
+        </div>
+        <div class="central-container">
+          <p class="header2-desc">简介正文</p>
+          <div class="subgroup-text" id="123"><a href="/Home/PublishGroup/1">TestSub</a></div>
+          <div class="episode-table"><table><tbody><tr>
+            <td>01</td>
+            <td><a class="magnet-link-wrap" href="/Home/Episode/ep1">Episode 1</a><a class="js-magnet" data-clipboard-text="magnet:?xt=urn:btih:abc">复制</a></td>
+            <td>1.5 GB</td><td>2026/01/02 12:00</td>
+            <td><a href="/Download/ep1.torrent">dl</a></td>
+            <td><a href="https://keepshare.example/play">play</a></td>
+          </tr></tbody></table></div>
+          <script>alert('x')</script>
+          <a href="https://equity.tmall.com/tm?ad=1"><img src="/images/SSWJ/ad.jpg"/></a>
+          <div class="popover">订阅设置</div>
+        </div>
       </div>
       <footer>页脚</footer>
     </body></html>
     """
     rendered = render_mikan_embed(raw, "4056")
     assert "Candy Caries" in rendered
+    assert "简介正文" in rendered
+    assert "TestSub" in rendered
+    assert "Episode 1" in rendered
+    assert "1.5 GB" in rendered
+    assert 'data-magnet="magnet:?xt=urn:btih:abc"' in rendered
+    assert "mk-hero" in rendered and "mk-episode" in rendered
     assert "站点导航" not in rendered
     assert "页脚" not in rendered
-    assert "alert(" in rendered
-    assert "mikan.min.css" in rendered
+    assert "alert(" not in rendered
+    assert "mikan.min.css" not in rendered
     assert "tmall.com" not in rendered
     assert "SSWJ/ad.jpg" not in rendered
     assert "订阅设置" not in rendered
-    assert "/Home/Bangumi/4056" in rendered
+    assert "https://mikanime.tv/Home/Episode/ep1" in rendered
     assert 'target="_blank"' in rendered
+    assert "https://mikanime.tv/images/Bangumi/candy.jpg" in rendered

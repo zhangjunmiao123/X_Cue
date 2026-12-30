@@ -7,7 +7,7 @@
     <title>X_Cue · 想看电影？X_Cue 一下就好</title>
     <meta name="application-name" content="X_Cue" />
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/style.css?v=0.8.3" />
+    <link rel="stylesheet" href="/static/style.css?v=0.8.4" />
   </head>
   <body>
     <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
@@ -164,7 +164,7 @@
         <button type="button" class="icon-close" data-action="close-mikan-preview" aria-label="关闭">×</button>
       </div>
       <div class="mikan-page-frame-wrap">
-        <iframe id="mikan-page-frame" class="mikan-page-frame" title="Mikan 番剧详情" loading="lazy" sandbox="allow-scripts allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe>
+        <iframe id="mikan-page-frame" class="mikan-page-frame" title="Mikan 番剧详情" loading="lazy" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads" referrerpolicy="no-referrer"></iframe>
       </div>
     </dialog>
 
@@ -175,6 +175,6 @@
     </div>
 
     <div id="announcer" class="sr-only" aria-live="polite"></div>
-    <script src="/static/app.js?v=0.8.3" defer></script>
+    <script src="/static/app.js?v=0.8.4" defer></script>
   </body>
 </html>

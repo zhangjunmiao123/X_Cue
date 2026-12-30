@@ -22,7 +22,7 @@ MIRROR_BASE="${MIRROR_BASE%/}"
 MIRROR_HOST="${MIRROR_BASE#https://}"
 MIRROR_HOST="${MIRROR_HOST#http://}"
 MIRROR_HOST="${MIRROR_HOST%/}"
-TARGET_VERSION="0.8.3"
+TARGET_VERSION="0.8.4"
 url="http://127.0.0.1:${PORT}"
 
 local_health_body() {

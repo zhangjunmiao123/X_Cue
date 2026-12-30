@@ -2491,7 +2491,7 @@ dialog > #toast {
 .featured-synopsis-wrap {
   --synopsis-lines: 4;
   width: min(860px, 94%);
-  height: 128px;
+  height: 146px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2525,14 +2525,70 @@ dialog > #toast {
   width: 100%;
   margin: 0;
   padding: 0 12px;
-  color: rgba(255, 255, 255, 0.62);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: rgba(255, 255, 255, 0.78);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.35;
   text-align: center;
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.72);
+}
+
+.featured-facts-line {
+  max-width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.featured-facts-primary > span {
+  flex: none;
+}
+
+.featured-facts-credits {
+  min-height: 16px;
+  color: rgba(255, 255, 255, 0.52);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.featured-facts-credits > span {
+  flex: none;
+  overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.featured-facts-credits .featured-fact-cast {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.featured-facts em {
+  margin-right: 4px;
+  color: rgba(255, 255, 255, 0.36);
+  font-style: normal;
+}
+
+.featured-fact-rating em {
+  color: rgba(255, 212, 138, 0.72);
+}
+
+.featured-fact-rating b {
+  margin-right: 4px;
+  color: #ffd48a;
+  font-weight: 600;
+}
+
+.featured-fact-rating small {
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10.5px;
 }
 
 .featured-facts:empty {
@@ -3889,6 +3945,13 @@ dialog > #toast {
   font-weight: 500;
 }
 
+.search-quality-note {
+  padding-top: 2px;
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 /* ---------- Mikan 追番抽屉 ---------- */
 
 #open-mikan-btn.has-attention {
@@ -4166,14 +4229,14 @@ dialog > #toast {
 @media (min-height: 1000px) and (min-width: 641px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 5;
-    height: 148px;
+    height: 163px;
   }
 }
 
 @media (max-height: 800px) and (min-width: 981px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 3;
-    height: 109px;
+    height: 124px;
   }
 
   .featured-synopsis {

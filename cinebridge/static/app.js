@@ -251,6 +251,7 @@
     filterRes: "all",
     filterFeature: "all",
     filterSize: "all",
+    searchSort: "smart",
     searching: false,
     searchResults: null,
     searchSeq: 0,
@@ -785,15 +786,35 @@
   }
 
   function parseSizeBytes(item) {
-    const direct = Number(item?.size) || 0;
+    const direct = typeof item === "string" ? 0 : Number(item?.size) || 0;
     if (direct > 0) return direct;
-    const m = String(item?.name || "").match(/(\d+(?:\.\d+)?)\s*(TB|GB|MB|T|G|M)(?![A-Za-z])/i);
+    const text = typeof item === "string" ? item : String(item?.name || "");
+    const m = text.match(/(\d+(?:\.\d+)?)\s*(TB|GB|MB|T|G|M)(?![A-Za-z])/i);
     if (!m) return 0;
     const v = parseFloat(m[1]);
     const u = m[2].toUpperCase();
     if (u.startsWith("T")) return v * 1024 ** 4;
     if (u.startsWith("G")) return v * 1024 ** 3;
     return v * 1024 ** 2;
+  }
+
+  function knownCount(value) {
+    if (value === null || value === undefined || value === "") return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+
+  function magnetTrackerCount(magnet) {
+    const value = String(magnet || "");
+    if (!value.toLowerCase().startsWith("magnet:?")) return 0;
+    return (value.match(/[?&]tr=/gi) || []).length;
+  }
+
+  function publishedTimestamp(item) {
+    const raw = String(item?.published_at || item?.publishDate || item?.pubDate || "").trim();
+    if (!raw) return 0;
+    const value = Date.parse(raw);
+    return Number.isFinite(value) ? value : 0;
   }
 
   function isRawDiscName(name) {
@@ -914,34 +935,66 @@
     return 0;
   }
 
-  function sortSearchItems(items, query) {
-    return [...items].sort((a, b) => {
-      // 1) 与搜索词的相关性最高优先（如搜《沙丘 2》时，《沙丘 2》100% 排在 1984/2021《沙丘》与《沙丘：预言》前面）
-      const relDiff = computeRelevanceScore(b, query) - computeRelevanceScore(a, query);
-      if (relDiff !== 0) return relDiff;
+  function smartSearchOrder(a, b, query) {
+    // 1) 与搜索词的相关性最高优先（如搜《沙丘 2》时，《沙丘 2》100% 排在 1984/2021《沙丘》与《沙丘：预言》前面）
+    const relDiff = computeRelevanceScore(b, query) - computeRelevanceScore(a, query);
+    if (relDiff !== 0) return relDiff;
 
-      // 2) 单文件直播格式（MP4/MKV）优先于 80G~150G BDMV/ISO 分碟原盘镜像
-      const aRaw = isRawDiscName(a.name) ? 1 : 0;
-      const bRaw = isRawDiscName(b.name) ? 1 : 0;
-      if (aRaw !== bRaw) return aRaw - bRaw;
+    // 2) 单文件直播格式（MP4/MKV）优先于 80G~150G BDMV/ISO 分碟原盘镜像
+    const aRaw = isRawDiscName(a.name) ? 1 : 0;
+    const bRaw = isRawDiscName(b.name) ? 1 : 0;
+    if (aRaw !== bRaw) return aRaw - bRaw;
 
-      // 3) 分辨率 4K (2160p) > 1080p > 720p
-      const resDiff = effectiveResolution(b) - effectiveResolution(a);
-      if (resDiff !== 0) return resDiff;
+    // 3) 分辨率 4K (2160p) > 1080p > 720p
+    const resDiff = effectiveResolution(b) - effectiveResolution(a);
+    if (resDiff !== 0) return resDiff;
 
-      // 4) 中文字幕 / 杜比视界加分
-      const aSub = /中文字幕|中字|简繁|双语|杜比视界|dovi/i.test(a.name || "") ? 1 : 0;
-      const bSub = /中文字幕|中字|简繁|双语|杜比视界|dovi/i.test(b.name || "") ? 1 : 0;
-      if (aSub !== bSub) return bSub - aSub;
+    // 4) 中文字幕 / 杜比视界加分
+    const aSub = /中文字幕|中字|简繁|双语|杜比视界|dovi/i.test(a.name || "") ? 1 : 0;
+    const bSub = /中文字幕|中字|简繁|双语|杜比视界|dovi/i.test(b.name || "") ? 1 : 0;
+    if (aSub !== bSub) return bSub - aSub;
 
-      // 5) Prowlarr 做种数
-      const aSeed = Number(a.seeders) || 0;
-      const bSeed = Number(b.seeders) || 0;
-      if (aSeed !== bSeed) return bSeed - aSeed;
+    // 5) Prowlarr 做种数
+    const aSeed = Number(a.seeders) || 0;
+    const bSeed = Number(b.seeders) || 0;
+    if (aSeed !== bSeed) return bSeed - aSeed;
 
-      // 6) 合理体积排序
-      return parseSizeBytes(b) - parseSizeBytes(a);
-    });
+    // 6) 合理体积排序
+    return parseSizeBytes(b) - parseSizeBytes(a);
+  }
+
+  function sortSearchItems(items, query, sortMode = "smart") {
+    const sorted = [...items].sort((a, b) => smartSearchOrder(a, b, query));
+    if (sortMode === "smart") return sorted;
+    if (sortMode === "seeders") {
+      return sorted.sort((a, b) => {
+        const aSeed = knownCount(a.seeders);
+        const bSeed = knownCount(b.seeders);
+        if ((aSeed !== null) !== (bSeed !== null)) return aSeed !== null ? -1 : 1;
+        if (aSeed !== null && bSeed !== null && aSeed !== bSeed) return bSeed - aSeed;
+        return smartSearchOrder(a, b, query);
+      });
+    }
+    if (sortMode === "size_desc" || sortMode === "size_asc") {
+      const desc = sortMode === "size_desc";
+      return sorted.sort((a, b) => {
+        const aSize = parseSizeBytes(a);
+        const bSize = parseSizeBytes(b);
+        if ((aSize > 0) !== (bSize > 0)) return aSize > 0 ? -1 : 1;
+        if (aSize > 0 && bSize > 0 && aSize !== bSize) return desc ? bSize - aSize : aSize - bSize;
+        return smartSearchOrder(a, b, query);
+      });
+    }
+    if (sortMode === "newest") {
+      return sorted.sort((a, b) => {
+        const aTime = publishedTimestamp(a);
+        const bTime = publishedTimestamp(b);
+        if ((aTime > 0) !== (bTime > 0)) return aTime > 0 ? -1 : 1;
+        if (aTime > 0 && bTime > 0 && aTime !== bTime) return bTime - aTime;
+        return smartSearchOrder(a, b, query);
+      });
+    }
+    return sorted;
   }
 
   function extractMagnetHash(magnet) {
@@ -1574,6 +1627,7 @@
         sourceSiteUrl: raw.site_url || "",
         sourceMaterialLabel: raw.source_material_label || "",
         source: raw.source || category.source || "",
+        group: category.group || "",
         format: raw.format || (category.group === "movie" ? "movie" : category.group === "tv" ? "tv" : ""),
         banner: raw.banner || "",
         isSchedule,
@@ -1602,25 +1656,47 @@
     if (payload.tmdb_url) item.tmdbUrl = payload.tmdb_url;
   }
 
-  function featuredFactsText(item) {
+  function featuredFactsHtml(item) {
     if (!item) return "";
-    const parts = [];
-    if (item.year) parts.push(String(item.year));
-    // Keep the stage summary on one line: year, TMDB, director and leads must all stay visible.
-    if (item.genreLabels?.length) parts.push(item.genreLabels.slice(0, 2).join(" / "));
+    const primary = [];
+    const pushPrimary = (value) => {
+      const text = String(value ?? "").trim();
+      if (text) primary.push(`<span>${esc(text)}</span>`);
+    };
+    if (item.year) pushPrimary(item.year);
+    if (item.genreLabels?.length) pushPrimary(item.genreLabels.slice(0, 2).join(" / "));
     if (item.tmdbRating) {
-      const votes = item.tmdbVotes ? `（${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分）` : "";
-      parts.push(`TMDB ${Number(item.tmdbRating).toFixed(1)}${votes}`);
+      const votes = item.tmdbVotes ? `<small>${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分</small>` : "";
+      primary.push(
+        `<span class="featured-fact-rating"><em>TMDB</em><b>★ ${Number(item.tmdbRating).toFixed(1)}</b>${votes}</span>`
+      );
     }
-    if (item.directors?.length) parts.push(`导演 ${item.directors.slice(0, 2).join(" / ")}`);
-    if (item.actors?.length) parts.push(`主演 ${item.actors.slice(0, 3).join(" / ")}`);
-    if (!parts.length) {
-      if (item.formatLabel) parts.push(item.formatLabel);
-      if (item.statusLabel && item.formatLabel !== "电影") parts.push(item.statusLabel);
-      if (item.episodesTotal) parts.push(`${item.episodesTotal} 集`);
-      if (item.studio) parts.push(item.studio);
+    if (item.durationMinutes) {
+      pushPrimary(`${item.durationMinutes} 分钟${item.group === "movie" ? "" : "/集"}`);
+    } else if (item.episodesTotal) {
+      pushPrimary(`${item.episodesTotal} 集`);
     }
-    return parts.join(" · ");
+    if (!primary.length) {
+      if (item.formatLabel) pushPrimary(item.formatLabel);
+      if (item.statusLabel && item.formatLabel !== "电影") pushPrimary(item.statusLabel);
+      if (item.studio) pushPrimary(item.studio);
+    }
+    const isAnime = item.group === "anime" || item.kindLabel === "动画" || item.format === "anime";
+    const credits = [];
+    if (!isAnime) {
+      if (item.directors?.length) {
+        credits.push(`<span><em>导演</em>${esc(item.directors.slice(0, 2).join(" / "))}</span>`);
+      }
+      if (item.actors?.length) {
+        credits.push(
+          `<span class="featured-fact-cast"><em>主演</em>${esc(item.actors.slice(0, 3).join(" / "))}</span>`
+        );
+      }
+    }
+    const creditsLine = isAnime
+      ? ""
+      : `<span class="featured-facts-line featured-facts-credits">${credits.join("")}</span>`;
+    return `<span class="featured-facts-line featured-facts-primary">${primary.join("")}</span>${creditsLine}`;
   }
 
   function featuredDetailFacts(item) {
@@ -1813,7 +1889,7 @@
         // Do not depend on the later surface refresh surviving unrelated UI work.
         if (currentFeaturedCenterItem()?.key === item.key) {
           const factsEl = $("#featured-facts");
-          if (factsEl) factsEl.textContent = featuredFactsText(item);
+          if (factsEl) factsEl.innerHTML = featuredFactsHtml(item);
           const synopsisEl = $("#featured-synopsis");
           if (synopsisEl && item.overview) synopsisEl.textContent = String(item.overview).trim();
         }
@@ -2948,7 +3024,7 @@
       }
       const factsEl = $("#featured-facts");
       if (factsEl) {
-        factsEl.textContent = featuredFactsText(centerItem);
+        factsEl.innerHTML = featuredFactsHtml(centerItem);
       }
       scheduleFeaturedDetailFetch(centerItem);
       if (keyOrIdxChanged) {
@@ -4011,7 +4087,7 @@
       seenKeys.add(k);
       deduped.push(it);
     }
-    const sorted = sortSearchItems(deduped, state.query);
+    const sorted = sortSearchItems(deduped, state.query, state.searchSort);
     const filtered = sorted.filter((it) => {
       const r = effectiveResolution(it);
       const name = `${it.name || ""} ${it.title || ""}`;
@@ -4020,7 +4096,7 @@
       if (state.filterFeature === "hdr" && !/\bHDR\b|HDR10|HLG/i.test(name)) return false;
       if (state.filterFeature === "dolby" && !/杜比视界|dolby\s*vision|\bdovi\b|\bdv\b/i.test(name)) return false;
       if (state.filterFeature === "subtitle" && !/中文字幕|中字|简繁|双语|国英|国粤|中英|chs|cht/i.test(name)) return false;
-      const size = Number(it.size) || parseSizeBytes(it.name) || 0;
+      const size = parseSizeBytes(it);
       if (state.filterSize === "small" && !(size > 0 && size <= 4 * 1024 ** 3)) return false;
       if (state.filterSize === "medium" && !(size > 4 * 1024 ** 3 && size <= 15 * 1024 ** 3)) return false;
       if (state.filterSize === "large" && !(size > 15 * 1024 ** 3)) return false;
@@ -4063,6 +4139,8 @@
         const resLabel = formatRes(effectiveResolution(it));
         const sz = formatBytes(it.size) || extractSizeFromName(it.name);
         const featTags = extractFeatureTags(it.name);
+        const knownMag =
+          getCachedMagnetSync(it.id) || (it.magnet && String(it.magnet).startsWith("magnet:?") ? it.magnet : "");
 
         const badges = [];
         if (resLabel === "4K") {
@@ -4076,10 +4154,26 @@
         if (sz) badges.push(`<span class="num">${esc(sz)}</span>`);
         if (it.year) badges.push(`<span class="num">${esc(it.year)}</span>`);
         if (it.indexer) badges.push(`<span class="badge">${esc(it.indexer)}</span>`);
-        if (it.seeders !== undefined && it.seeders !== null) badges.push(`<span class="num">做种 ${esc(it.seeders)}</span>`);
-
-        const knownMag =
-          getCachedMagnetSync(it.id) || (it.magnet && String(it.magnet).startsWith("magnet:?") ? it.magnet : "");
+        const seeders = knownCount(it.seeders);
+        const leechers = knownCount(it.leechers);
+        if (seeders !== null) {
+          const tone = seeders === 0 ? "danger" : seeders < 10 ? "warn" : "ok";
+          const label = seeders === 0 ? "无做种" : `做种 ${seeders}`;
+          badges.push(
+            `<span class="badge quality ${tone}" title="Prowlarr 返回的当前做种人数">${label}</span>`
+          );
+        }
+        if (leechers !== null) {
+          badges.push(
+            `<span class="badge quality" title="当前下载或等待中的用户数">下载中 ${leechers}</span>`
+          );
+        }
+        const trackerCount = magnetTrackerCount(knownMag);
+        if (trackerCount > 0) {
+          badges.push(
+            `<span class="badge quality" title="磁力链包含的 Tracker 数量，越多通常越容易连上">Tracker ${trackerCount}</span>`
+          );
+        }
         const hash = it.info_hash || (knownMag ? extractMagnetHash(knownMag) : "");
         if (hash && !it.info_hash) it.info_hash = hash;
 
@@ -4147,6 +4241,14 @@
     }
 
     const bestItem = filtered[0] || null;
+    const seedKnownCount = filtered.filter((it) => knownCount(it.seeders) !== null).length;
+    const unknownSeedCount = filtered.length - seedKnownCount;
+    const qualityHint =
+      unknownSeedCount > 0
+        ? `<div class="search-quality-note">${
+            seedKnownCount > 0 ? `${seedKnownCount} 条有做种数据；` : ""
+          }${unknownSeedCount} 条来源未提供做种数，已显示磁链 Tracker 数；接入 Prowlarr 后可查看做种/下载中并按做种排序。</div>`
+        : "";
     return `
       <div class="drawer-head">
         <div class="drawer-head-left">
@@ -4195,6 +4297,22 @@
               )
               .join("")}
           </div>
+          <div class="search-filter-row">
+            <span class="search-filter-label">排序</span>
+            ${[
+              ["smart", "智能推荐"],
+              ["seeders", "做种优先"],
+              ["size_desc", "体积从大到小"],
+              ["size_asc", "体积从小到大"],
+              ["newest", "最新发布"],
+            ]
+              .map(
+                ([value, label]) =>
+                  `<button type="button" class="filter-chip ${state.searchSort === value ? "active" : ""}" data-action="search-sort" data-sort="${value}">${label}</button>`
+              )
+              .join("")}
+          </div>
+          ${qualityHint}
           ${bestItem ? `<div class="search-best-line">当前筛选下最佳：<strong>${esc(formatSearchDisplayTitle(bestItem))}</strong></div>` : ""}
         </div>
         ${rows ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>` : emptyHtml}
@@ -6667,6 +6785,12 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         }
       } else if (action === "filter-size") {
         state.filterSize = btn.dataset.size || "all";
+        if (state.drawerMode === "search") {
+          drawerContent.innerHTML = renderSearchDrawerHtml(false);
+          prewarmVisibleSearchMagnets(state.searchSeq);
+        }
+      } else if (action === "search-sort") {
+        state.searchSort = btn.dataset.sort || "smart";
         if (state.drawerMode === "search") {
           drawerContent.innerHTML = renderSearchDrawerHtml(false);
           prewarmVisibleSearchMagnets(state.searchSeq);

@@ -912,53 +912,342 @@ class MikanTracker:
         return sub
 
 def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
-    """Return the Mikan bangumi page with original CSS/JS, minus header/footer/ads."""
+    """Render a self-contained X_Cue-styled bangumi page without Mikan CSS or JS.
+
+    The upstream page is parsed into a small, read-only model (title, poster,
+    metadata, synopsis, subgroups and episode rows). No upstream style or
+    script is copied into the iframe, so its white theme and missing icon font
+    can never leak into the X_Cue dialog again.
+    """
     soup = BeautifulSoup(raw_html or "", "html.parser")
-    if soup.find(id="sk-container") is None and soup.find(id="sk-mobile-container") is None:
+    root = soup.find(id="sk-container") or soup.find(id="sk-mobile-container")
+    if root is None:
         raise ValueError("Mikan 番剧页面结构无法识别")
-    for selector in (
-        "#sk-header", ".sk-header", ".sk-mobile-header", ".m-home-nav", ".m-nav-search",
-        "footer", ".footer", "#modal-nav", "#modal-login", ".modal", ".popover", ".mk-switch",
-    ):
-        for tag in soup.select(selector):
-            tag.decompose()
-    # Remove marketplace sponsor blocks, including their empty wrapper rows.
-    for link in list(soup.find_all("a", href=True)):
-        href = str(link.get("href") or "")
-        if re.search(r"(?:tmall|taobao|jd\.com|sswj|advert|union\.click)", href, re.I):
-            wrapper = link
-            if wrapper.parent and wrapper.parent.name == "div" and wrapper.parent.get_text(" ", strip=True) == "":
-                wrapper = wrapper.parent
-            wrapper.decompose()
-    for img in list(soup.find_all("img")):
-        if re.search(r"/images/SSWJ/|sswj", str(img.get("src") or ""), re.I):
-            wrapper = img
-            if wrapper.parent and wrapper.parent.name == "div" and wrapper.parent.get_text(" ", strip=True) == "":
-                wrapper = wrapper.parent
-            wrapper.decompose()
-    for link in soup.find_all("a", href=True):
-        href = str(link.get("href") or "").strip()
-        if href and not href.lower().startswith(("javascript:", "#")):
-            link["target"] = "_blank"
-            link["rel"] = "noopener noreferrer"
-    for script in list(soup.find_all("script", src=True)):
-        if re.search(r"sswj|tmall|googlesyndication|advert", str(script.get("src") or ""), re.I):
-            script.decompose()
-    head = soup.head or soup.new_tag("head")
-    if soup.head is None:
-        if soup.html is None:
-            soup["html"] = soup.new_tag("html")
-        soup.html.insert(0, head)
-    for base in list(head.find_all("base")):
-        base.decompose()
-    base = soup.new_tag("base", href=MIKAN_BASE + "/")
-    head.insert(0, base)
-    override = soup.new_tag("style")
-    override.string = (
-        "html,body{margin:0!important;background:#fff!important}"
-        "#sk-header,.sk-header,.sk-mobile-header,.m-home-nav,.m-nav-search,footer,"
-        ".footer,#modal-nav,#modal-login,.modal,.popover,.mk-switch{display:none!important}"
-        "#sk-container,#sk-mobile-container{max-width:1320px!important;margin:0 auto}"
+    central = root.select_one(".central-container") or root
+
+    def esc(value) -> str:
+        return html.escape(str(value or ""), quote=True)
+
+    def abs_url(value) -> str:
+        raw = html.unescape(str(value or "").strip())
+        if not raw:
+            return ""
+        if raw.startswith("//"):
+            return "https:" + raw
+        if raw.startswith(("http://", "https://")):
+            return raw
+        return MIKAN_BASE + (raw if raw.startswith("/") else "/" + raw)
+
+    title = str((root.select_one(".bangumi-title") or root.find(["h1", "h2"])).get_text(" ", strip=True) if (root.select_one(".bangumi-title") or root.find(["h1", "h2"])) else "Mikan 番剧")
+
+    poster_url = ""
+    poster_box = root.select_one(".bangumi-poster")
+    if poster_box:
+        style = str(poster_box.get("style") or "")
+        match = re.search(r"url\((['\"]?)(.*?)\1\)", style, re.I | re.S)
+        if match:
+            poster_url = abs_url(match.group(2))
+        if not poster_url:
+            poster_img = poster_box.find("img", src=True)
+            if poster_img:
+                poster_url = abs_url(poster_img.get("src"))
+    if not poster_url:
+        poster_img = root.select_one(".bangumi-poster img[src]")
+        if poster_img:
+            poster_url = abs_url(poster_img.get("src"))
+
+    info_rows: list[tuple[str, str, str]] = []
+    for info in root.select(".bangumi-info"):
+        anchor = info.find("a", href=True)
+        link_text = anchor.get_text(" ", strip=True) if anchor else ""
+        text = info.get_text(" ", strip=True)
+        if link_text:
+            label_part = text.replace(link_text, "").strip()
+            value = link_text
+        else:
+            label_part = text
+            value = ""
+        parts = re.split(r"[:：]", label_part, maxsplit=1)
+        label = parts[0].strip()
+        if not value:
+            value = parts[1].strip() if len(parts) > 1 else text
+        if label and value:
+            info_rows.append((label, value, abs_url(anchor.get("href")) if anchor else ""))
+
+    desc_el = central.select_one(".header2-desc")
+    synopsis = desc_el.get_text("\n", strip=True) if desc_el else ""
+
+    groups: list[dict] = []
+    current_group: dict | None = None
+    for child in central.find_all(recursive=False):
+        classes = set(child.get("class") or [])
+        if "subgroup-text" in classes:
+            name_link = None
+            rss_link = ""
+            for link in child.find_all("a", href=True):
+                link_classes = set(link.get("class") or [])
+                if "mikan-rss" in link_classes:
+                    rss_link = rss_link or abs_url(link.get("href"))
+                elif name_link is None:
+                    name_link = link
+            name = name_link.get_text(" ", strip=True) if name_link else child.get_text(" ", strip=True)
+            current_group = {
+                "name": name or "字幕组",
+                "page": abs_url(name_link.get("href")) if name_link else "",
+                "rss": rss_link,
+                "rows": [],
+            }
+            groups.append(current_group)
+        elif "episode-table" in classes and current_group is not None:
+            for tr in child.select("tbody tr"):
+                cells = tr.find_all("td", recursive=False)
+                if len(cells) < 4:
+                    continue
+                title_link = cells[1].find("a", href=True)
+                episode_title = title_link.get_text(" ", strip=True) if title_link else cells[1].get_text(" ", strip=True)
+                if not episode_title:
+                    continue
+                magnet_link = cells[1].select_one("a[data-clipboard-text]") or cells[1].select_one("a[href^='magnet:']")
+                magnet = ""
+                if magnet_link:
+                    magnet = str(
+                        magnet_link.get("data-clipboard-text")
+                        or magnet_link.get("data-clipboard")
+                        or magnet_link.get("href")
+                        or ""
+                    ).strip()
+                    if not magnet.lower().startswith("magnet:?"):
+                        magnet = ""
+                torrent_href = ""
+                if len(cells) > 4:
+                    torrent_link = cells[4].find("a", href=True)
+                    if torrent_link:
+                        torrent_href = abs_url(torrent_link.get("href"))
+                play_href = ""
+                if len(cells) > 5:
+                    play_link = cells[5].find("a", href=True)
+                    if play_link:
+                        play_href = abs_url(play_link.get("href"))
+                current_group["rows"].append(
+                    {
+                        "title": episode_title,
+                        "page": abs_url(title_link.get("href")) if title_link else "",
+                        "magnet": magnet,
+                        "size": cells[2].get_text(" ", strip=True),
+                        "updated": cells[3].get_text(" ", strip=True),
+                        "torrent": torrent_href,
+                        "play": play_href,
+                    }
+                )
+
+    meta_chips = []
+    hero_links = []
+    for label, value, href in info_rows:
+        if href:
+            display_label = "Bangumi 番组" if "Bangumi" in label else label
+            hero_links.append(
+                f'<a class="mk-link" href="{esc(href)}" target="_blank" rel="noopener noreferrer">'
+                f'{esc(display_label)}<span aria-hidden="true">↗</span></a>'
+            )
+        else:
+            meta_chips.append(
+                f'<div class="mk-chip"><span>{esc(label)}</span><b>{esc(value)}</b></div>'
+            )
+    chips_html = f'<div class="mk-chips">{"".join(meta_chips)}</div>' if meta_chips else ""
+    links_html = f'<div class="mk-links">{"".join(hero_links)}</div>' if hero_links else ""
+
+    group_cards = []
+    for index, group in enumerate(groups):
+        rows = group["rows"]
+        episode_rows = []
+        for row in rows:
+            actions = []
+            if row["magnet"]:
+                actions.append(
+                    f'<button type="button" class="mk-action mk-copy" data-magnet="{esc(row["magnet"])}">复制磁链</button>'
+                )
+            if row["torrent"]:
+                actions.append(
+                    f'<a class="mk-action" href="{esc(row["torrent"])}" target="_blank" rel="noopener noreferrer">种子</a>'
+                )
+            if row["play"]:
+                actions.append(
+                    f'<a class="mk-action" href="{esc(row["play"])}" target="_blank" rel="noopener noreferrer">播放页 ↗</a>'
+                )
+            if row["page"]:
+                title_html = (
+                    f'<a class="mk-episode-title" href="{esc(row["page"])}" target="_blank" '
+                    f'rel="noopener noreferrer">{esc(row["title"])}</a>'
+                )
+            else:
+                title_html = f'<span class="mk-episode-title">{esc(row["title"])}</span>'
+            meta_bits = []
+            if row["size"]:
+                meta_bits.append(f'<span class="mk-size">{esc(row["size"])}</span>')
+            if row["updated"]:
+                meta_bits.append(f'<span>{esc(row["updated"])}</span>')
+            episode_rows.append(
+                '<article class="mk-episode">'
+                f'<div class="mk-episode-main">{title_html}<div class="mk-episode-meta">{"".join(meta_bits)}</div></div>'
+                f'<div class="mk-episode-actions">{"".join(actions)}</div>'
+                "</article>"
+            )
+        tools = []
+        if group["rss"]:
+            tools.append(
+                f'<a class="mk-tool" href="{esc(group["rss"])}" target="_blank" rel="noopener noreferrer">RSS ↗</a>'
+            )
+        if group["page"]:
+            tools.append(
+                f'<a class="mk-tool" href="{esc(group["page"])}" target="_blank" rel="noopener noreferrer">字幕组主页 ↗</a>'
+            )
+        latest = max((row["updated"] for row in rows if row["updated"]), default="")
+        group_meta = f'{len(rows)} 条' + (f' · 最新 {latest}' if latest else '')
+        group_cards.append(
+            f'<details class="mk-group"{" open" if index == 0 else ""}>'
+            f'<summary><span class="mk-group-name">{esc(group["name"])}</span>'
+            f'<span class="mk-group-meta">{esc(group_meta)}</span>'
+            f'<span class="mk-caret" aria-hidden="true">›</span></summary>'
+            f'<div class="mk-group-body">'
+            f'<div class="mk-group-tools">{"".join(tools)}</div>'
+            f'<div class="mk-episodes">{"".join(episode_rows) if episode_rows else "<div class=mk-empty>暂无剧集条目</div>"}</div>'
+            "</div></details>"
+        )
+
+    if poster_url:
+        poster_html = (
+            f'<div class="mk-poster"><img src="{esc(poster_url)}" alt="{esc(title)} 海报" loading="lazy" '
+            'referrerpolicy="no-referrer"></div>'
+        )
+    else:
+        poster_html = '<div class="mk-poster mk-poster-placeholder">Mikan</div>'
+
+    groups_html = (
+        '<div class="mk-groups">' + "".join(group_cards) + "</div>"
+        if group_cards
+        else '<div class="mk-empty">暂无字幕组条目</div>'
     )
-    head.append(override)
-    return "<!doctype html>\n" + str(soup)
+    body_html = (
+        '<main class="mk-shell">'
+        '<section class="mk-hero">'
+        f'{poster_html}'
+        '<div class="mk-hero-copy">'
+        '<div class="mk-kicker"><span class="mk-kicker-dot"></span>MIKAN BANGUMI</div>'
+        f'<h1>{esc(title)}</h1>'
+        f'{chips_html}{links_html}'
+        '</div></section>'
+        '<section class="mk-panel mk-synopsis">'
+        '<div class="mk-section-head"><h2>作品简介</h2></div>'
+        f'<p>{esc(synopsis) if synopsis else "暂无简介"}</p>'
+        '</section>'
+        '<section class="mk-panel mk-groups-panel">'
+        f'<div class="mk-section-head"><h2>字幕组与剧集</h2><span>{len(groups)} 个字幕组</span></div>'
+        f'{groups_html}'
+        '</section>'
+        '<div class="mk-foot">内容来自 Mikan Project · 右上角“新标签页打开”可查看原网页</div>'
+        '</main>'
+    )
+
+    style = """
+:root{color-scheme:dark;--bg:#0c0f15;--panel:rgba(255,255,255,.045);--line:rgba(255,255,255,.085);--text:#f3f0ea;--muted:#98a1b0;--gold:#ffd48a;--mint:#7dd3c7}
+*{box-sizing:border-box}
+html{min-height:100%;background:var(--bg)}
+body{margin:0;min-height:100%;color:var(--text);font-family:"Noto Sans SC","Microsoft YaHei","PingFang SC",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;background:radial-gradient(1100px 520px at 8% -8%,rgba(126,64,73,.32),transparent 60%),radial-gradient(900px 500px at 100% 10%,rgba(45,92,110,.18),transparent 55%),var(--bg)}
+a{color:inherit;text-decoration:none}
+button{font:inherit}
+.mk-shell{width:min(1120px,100%);margin:0 auto;padding:24px 26px 34px}
+.mk-hero{display:grid;grid-template-columns:158px minmax(0,1fr);gap:26px;align-items:start;padding:22px;border:1px solid var(--line);border-radius:24px;background:linear-gradient(145deg,rgba(255,255,255,.075),rgba(255,255,255,.025));box-shadow:0 24px 70px rgba(0,0,0,.28)}
+.mk-poster{aspect-ratio:5/7;border-radius:16px;overflow:hidden;background:#1a1f28;box-shadow:0 12px 30px rgba(0,0,0,.45)}
+.mk-poster img{width:100%;height:100%;object-fit:cover;display:block}
+.mk-poster-placeholder{display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;letter-spacing:.08em}
+.mk-kicker{display:flex;align-items:center;gap:8px;font-size:10.5px;font-weight:600;letter-spacing:.18em;color:rgba(255,255,255,.42)}
+.mk-kicker-dot{width:6px;height:6px;border-radius:50%;background:var(--gold);box-shadow:0 0 12px rgba(255,212,138,.65)}
+.mk-hero h1{margin:10px 0 16px;font-size:clamp(24px,3.2vw,36px);line-height:1.25;font-weight:650;letter-spacing:-.01em;color:#fffaf3;text-wrap:balance}
+.mk-chips{display:flex;flex-wrap:wrap;gap:8px}
+.mk-chip{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border:1px solid rgba(255,255,255,.07);border-radius:999px;background:rgba(255,255,255,.045);font-size:12px}
+.mk-chip span{color:rgba(255,255,255,.38)}
+.mk-chip b{font-weight:500;color:rgba(255,255,255,.84)}
+.mk-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.mk-link{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border:1px solid rgba(255,212,138,.22);border-radius:999px;color:var(--gold);font-size:12px;background:rgba(255,212,138,.055);transition:background .16s ease,border-color .16s ease}
+.mk-link:hover{background:rgba(255,212,138,.12);border-color:rgba(255,212,138,.4)}
+.mk-link span{font-size:11px;opacity:.75}
+.mk-panel{margin-top:16px;padding:20px 22px;border:1px solid var(--line);border-radius:22px;background:var(--panel)}
+.mk-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:10px}
+.mk-section-head h2{margin:0;font-size:14px;font-weight:600;letter-spacing:.01em;color:#fffaf3}
+.mk-section-head>span{font-size:11px;color:var(--muted)}
+.mk-synopsis p{margin:0;color:rgba(255,255,255,.7);font-size:13.5px;line-height:1.85;white-space:pre-line;overflow-wrap:anywhere}
+.mk-groups{display:grid;gap:10px}
+.mk-group{border:1px solid rgba(255,255,255,.075);border-radius:16px;background:rgba(0,0,0,.14);overflow:hidden}
+.mk-group summary{display:flex;align-items:center;gap:12px;padding:13px 16px;cursor:pointer;list-style:none;user-select:none;transition:background .16s ease}
+.mk-group summary::-webkit-details-marker{display:none}
+.mk-group summary:hover{background:rgba(255,255,255,.045)}
+.mk-group-name{font-size:14px;font-weight:600;color:#fffaf3}
+.mk-group-meta{margin-left:auto;font-size:11.5px;color:var(--muted)}
+.mk-caret{font-size:18px;line-height:1;color:rgba(255,255,255,.35);transition:transform .18s ease,color .18s ease}
+.mk-group[open] .mk-caret{transform:rotate(90deg);color:var(--gold)}
+.mk-group-body{padding:0 10px 10px}
+.mk-group-tools{display:flex;flex-wrap:wrap;gap:8px;padding:0 6px 9px}
+.mk-tool{font-size:11px;color:var(--muted);padding:4px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.07);transition:color .16s ease,border-color .16s ease}
+.mk-tool:hover{color:var(--gold);border-color:rgba(255,212,138,.25)}
+.mk-episodes{display:grid;gap:2px}
+.mk-episode{display:flex;align-items:center;gap:16px;padding:12px 10px;border-top:1px solid rgba(255,255,255,.055)}
+.mk-episode:first-child{border-top:0}
+.mk-episode-main{min-width:0;flex:1 1 auto}
+.mk-episode-title{display:block;color:rgba(255,255,255,.86);font-size:12.5px;line-height:1.55;overflow-wrap:anywhere;transition:color .16s ease}
+a.mk-episode-title:hover{color:var(--gold)}
+.mk-episode-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px;font-size:10.5px;color:rgba(255,255,255,.36)}
+.mk-size{display:inline-flex;padding:2px 7px;border-radius:6px;background:rgba(125,211,199,.08);color:rgba(125,211,199,.85);font-variant-numeric:tabular-nums}
+.mk-episode-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:none}
+.mk-action{appearance:none;padding:5px 9px;border:1px solid rgba(255,255,255,.075);border-radius:8px;background:rgba(255,255,255,.035);color:rgba(255,255,255,.55);font-size:10.5px;line-height:1.5;cursor:pointer;transition:color .16s ease,background .16s ease,border-color .16s ease}
+.mk-action:hover{color:#fff;background:rgba(255,255,255,.085);border-color:rgba(255,255,255,.15)}
+.mk-copy{color:rgba(255,212,138,.85);border-color:rgba(255,212,138,.16);background:rgba(255,212,138,.045)}
+.mk-copy:hover{color:#ffd48a;background:rgba(255,212,138,.1);border-color:rgba(255,212,138,.3)}
+.mk-copy.is-done{color:var(--mint);border-color:rgba(125,211,199,.3);background:rgba(125,211,199,.08)}
+.mk-empty{padding:20px;text-align:center;color:var(--muted);font-size:12px}
+.mk-foot{margin-top:14px;text-align:center;color:rgba(255,255,255,.25);font-size:10.5px}
+@media (max-width:760px){.mk-shell{padding:14px 12px 24px}.mk-hero{grid-template-columns:96px minmax(0,1fr);gap:14px;padding:14px;border-radius:18px}.mk-hero h1{font-size:20px;margin:8px 0 12px}.mk-chip{padding:5px 9px;font-size:11px;gap:5px}.mk-panel{padding:16px;border-radius:18px}.mk-episode{flex-direction:column;align-items:stretch;gap:10px}.mk-episode-actions{justify-content:flex-start}.mk-group summary{padding:11px 12px;gap:8px}.mk-group-name{font-size:13px}.mk-group-meta{font-size:10.5px}}
+@media (max-width:440px){.mk-hero{grid-template-columns:76px minmax(0,1fr)}.mk-kicker{font-size:9px;letter-spacing:.12em}.mk-links{gap:6px}.mk-section-head{flex-wrap:wrap}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+"""
+    script = """
+(() => {
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-magnet]");
+    if (!button) return;
+    const magnet = button.getAttribute("data-magnet") || "";
+    if (!magnet) return;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(magnet);
+      copied = true;
+    } catch (error) {}
+    if (!copied) {
+      const area = document.createElement("textarea");
+      area.value = magnet;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try { copied = document.execCommand("copy"); } catch (error) {}
+      area.remove();
+    }
+    if (button.dataset.busy === "1") return;
+    button.dataset.busy = "1";
+    const original = button.textContent;
+    button.textContent = copied ? "已复制" : "复制失败";
+    button.classList.toggle("is-done", copied);
+    setTimeout(() => {
+      button.textContent = original;
+      button.classList.remove("is-done");
+      delete button.dataset.busy;
+    }, 1400);
+  });
+})();
+"""
+    return (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>{esc(title)} · Mikan</title><style>{style}</style></head><body>"
+        f"{body_html}<script>{script}</script></body></html>"
+    )
