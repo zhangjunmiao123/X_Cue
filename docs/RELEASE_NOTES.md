@@ -1,3 +1,8 @@
+# X_Cue 0.8.12 — 修复 Mikan 复制兼容性
+
+- Mikan 复制改为在点击事件内先同步使用兼容的 `execCommand("copy")`，失败后再回退 `navigator.clipboard`，解决 HTTP + 沙箱 iframe 下 Clipboard API 不可用导致复制失败的问题。
+- 单条“复制磁链”和“复制选中磁链”共用同一复制逻辑。版本更新至 0.8.12。测试：177 passed, 1 skipped。
+
 # X_Cue 0.8.11 — Mikan 剧集多选复制
 
 - Mikan 内嵌页每条剧集名称前增加复选框；字幕组标题右侧增加“复制选中磁链”按钮，只复制当前字幕组中已勾选的磁链，多条用换行分隔。

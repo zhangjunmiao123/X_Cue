@@ -35,7 +35,7 @@ _ANIME_TITLE_HINTS = ("动画", "动漫", "番剧", "anime", "animation")
 _COLLECTION_TITLE_HINTS = ("合集", "合辑", "系列", "全集", "collection", "trilogy")
 _HTTP_HEADERS = {
     "Accept": "application/json, text/plain, */*",
-    "User-Agent": "X_Cue/0.8.11 (official Xunlei NAS client local API)",
+    "User-Agent": "X_Cue/0.8.12 (official Xunlei NAS client local API)",
 }
 
 

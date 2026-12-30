@@ -1238,23 +1238,25 @@ a.mk-episode-title:hover{color:var(--gold)}
 (() => {
   async function copyText(text) {
     if (!text) return false;
+    // Run the synchronous fallback inside the click gesture: the HTTP NAS
+    // iframe is not a secure context, so navigator.clipboard is unavailable.
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
     let copied = false;
+    try { copied = document.execCommand("copy"); } catch (error) {}
+    area.remove();
+    if (copied) return true;
     try {
       await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch (error) {}
-    if (!copied) {
-      const area = document.createElement("textarea");
-      area.value = text;
-      area.setAttribute("readonly", "");
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      try { copied = document.execCommand("copy"); } catch (error) {}
-      area.remove();
+      return true;
+    } catch (error) {
+      return false;
     }
-    return copied;
   }
   function flash(button, label, ok) {
     if (!button || button.dataset.busy === "1") return;
