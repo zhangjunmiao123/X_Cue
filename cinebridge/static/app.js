@@ -4163,6 +4163,10 @@
           badges.push(
             `<span class="badge quality ${tone}" title="Prowlarr 返回的当前做种人数">${label}</span>`
           );
+        } else {
+          badges.push(
+            `<span class="badge quality unknown" title="当前来源没有返回做种人数，无法判断下载速度">做种未知</span>`
+          );
         }
         if (leechers !== null) {
           badges.push(
@@ -4170,9 +4174,9 @@
           );
         }
         const trackerCount = magnetTrackerCount(knownMag);
-        if (trackerCount > 0) {
+        if (knownMag) {
           badges.push(
-            `<span class="badge quality" title="磁力链包含的 Tracker 数量，越多通常越容易连上">Tracker ${trackerCount}</span>`
+            `<span class="badge quality${trackerCount > 0 ? "" : " unknown"}" title="磁力链包含的 Tracker 数量，0 表示只能依赖 DHT 等节点发现">Tracker ${trackerCount}</span>`
           );
         }
         const hash = it.info_hash || (knownMag ? extractMagnetHash(knownMag) : "");
@@ -4247,8 +4251,10 @@
     const qualityHint =
       unknownSeedCount > 0
         ? `<div class="search-quality-note">${
-            seedKnownCount > 0 ? `${seedKnownCount} 条有做种数据；` : ""
-          }${unknownSeedCount} 条来源未提供做种数，已显示磁链 Tracker 数；接入 Prowlarr 后可查看做种/下载中并按做种排序。</div>`
+            seedKnownCount > 0
+              ? `${seedKnownCount} 条有做种数据；其余 ${unknownSeedCount} 条来源未提供做种数，无法判断做种速度。`
+              : `当前 ${unknownSeedCount} 条来源均未提供做种数，无法判断做种速度。`
+          }接入 Prowlarr 后可查看做种/下载中并按做种排序。</div>`
         : "";
     return `
       <div class="drawer-head">
