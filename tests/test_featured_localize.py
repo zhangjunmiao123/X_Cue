@@ -7,7 +7,13 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from cinebridge.core import Store
-from cinebridge.featured import FeaturedHub, FeaturedLocalizer, _media_item
+from cinebridge.featured import (
+    FeaturedHub,
+    FeaturedLocalizer,
+    _media_item,
+    _minutes_value,
+    _season_number,
+)
 
 
 SH = ZoneInfo("Asia/Shanghai")
@@ -186,7 +192,7 @@ def test_localizer_uses_mikan_title_before_douban_overview(tmp_path):
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "mikanime.tv":
-            assert request.url.params["searchStr"] == "Seitokai ni mo Ana wa Aru!"
+            assert request.url.params["searchStr"] == "Seitokai ni mo Ana wa Aru"
             return httpx.Response(
                 200,
                 text=(
@@ -265,6 +271,59 @@ def test_localizer_uses_mikan_title_before_douban_overview(tmp_path):
     assert localized["overview"] == "藤成学园的学生会来了一位新成员。"
     assert localized["mikan_id"] == "4064"
     assert localized["localization_sources"] == ["mikan", "douban"]
+
+
+def test_mikan_lookup_prefers_the_matching_season(tmp_path):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "mikanime.tv"
+        seen.append(request.url.params["searchStr"])
+        return httpx.Response(
+            200,
+            text=(
+                '<ul class="list-inline an-ul">'
+                '<li><a href="/Home/Bangumi/4120"><div class="an-text" title="赛博朋克：边缘行者 2">x</div></a></li>'
+                '<li><a href="/Home/Bangumi/2804"><div class="an-text" title="赛博朋克：边缘行者">y</div></a></li>'
+                "</ul>"
+            ),
+        )
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH)),
+        request_interval=0.0,
+        tmdb_token="",
+    )
+    client = localizer._client_factory()
+    try:
+        found = localizer._mikan_lookup(
+            client,
+            {
+                "source": "anilist",
+                "title": "Cyberpunk: Edgerunners 2",
+                "original_title": "Cyberpunk: Edgerunners 2",
+                "english_title": "Cyberpunk: Edgerunners 2",
+                "native_title": "",
+                "search_titles": ["Cyberpunk: Edgerunners 2"],
+            },
+        )
+    finally:
+        client.close()
+    assert seen == ["Cyberpunk Edgerunners 2"]
+    assert found == {"id": "4120", "title": "赛博朋克：边缘行者 2"}
+
+
+def test_featured_minutes_and_season_parsing():
+    assert _minutes_value("2h 23m") == 143
+    assert _minutes_value("150分钟") == 150
+    assert _minutes_value("24 min") == 24
+    assert _minutes_value(28) == 28
+    assert _season_number("Kusuriya no Hitorigoto 3rd Season") == 3
+    assert _season_number("药屋少女的呢喃 第三季") == 3
+    assert _season_number("Mob Psycho 100 III") == 3
+    assert _season_number("ONE PIECE") is None
 
 
 def test_tmdb_media_type_falls_back_for_ambiguous_anime_format(tmp_path):

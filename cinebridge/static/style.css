@@ -3023,6 +3023,10 @@ dialog > #toast {
 }
 
 @media (max-height: 800px) and (min-width: 981px) {
+  .featured-synopsis {
+    -webkit-line-clamp: 2;
+  }
+
   .featured-board {
     height: 420px;
   }

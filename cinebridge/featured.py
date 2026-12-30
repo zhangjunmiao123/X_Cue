@@ -224,8 +224,74 @@ def _genre_labels(genres) -> list[str]:
 
 
 def _minutes_value(value) -> int | None:
-    match = re.search(r"\d+", str(value or ""))
+    text = str(value or "")
+    hours = re.search(r"(\d+)\s*(?:h|hr|hrs|hour|hours|小时)", text, re.I)
+    minutes = re.search(r"(\d+)\s*(?:m|min|mins|minute|minutes|分钟?)", text, re.I)
+    if hours or minutes:
+        total = (int(hours.group(1)) * 60 if hours else 0) + (int(minutes.group(1)) if minutes else 0)
+        return total or None
+    match = re.search(r"\d+", text)
     return int(match.group(0)) if match else None
+
+
+_CN_NUMERALS = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+
+
+def _cn_number(value) -> int | None:
+    text = str(value or "").strip()
+    if text.isdigit():
+        return int(text)
+    if not text or any(char not in _CN_NUMERALS and char not in "十百" for char in text):
+        return None
+    total = 0
+    current = 0
+    for char in text:
+        if char in _CN_NUMERALS:
+            current = _CN_NUMERALS[char]
+        elif char == "十":
+            total += (current or 1) * 10
+            current = 0
+        elif char == "百":
+            total += (current or 1) * 100
+            current = 0
+    return total + current or None
+
+
+def _season_number(text) -> int | None:
+    value = str(text or "").casefold()
+    patterns = (
+        r"season\s*(\d+)",
+        r"(\d+)(?:st|nd|rd|th)\s*season",
+        r"第\s*([0-9一二三四五六七八九十百]+)\s*[季期]",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, value)
+        if match:
+            number = int(match.group(1)) if match.group(1).isdigit() else _cn_number(match.group(1))
+            if number:
+                return number
+    match = re.search(r"(?:^|\s)(\d{1,2})\s*$", value)
+    if match:
+        return int(match.group(1))
+    roman = re.search(r"\b(ii|iii|iv|v|vi)\s*$", value)
+    if roman:
+        return {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6}[roman.group(1)]
+    return None
+
+
+def _search_text(value) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", str(value or ""))).strip()
 
 
 def _has_cjk(text) -> bool:
@@ -1312,21 +1378,32 @@ class FeaturedLocalizer:
             value = str(value or "").strip()
             if value and value not in queries:
                 queries.append(value)
-        for query in queries[:2]:
-            try:
-                response = client.get(MIKAN_SEARCH_URL, params={"searchStr": query})
-                response.raise_for_status()
-            except Exception:
-                continue
-            found = self._parse_mikan_search(response.text)
-            if found:
-                return found
+        for query in queries[:3]:
+            variants = []
+            cleaned = _search_text(query)
+            if cleaned:
+                variants.append(cleaned)
+            if query not in variants:
+                variants.append(query)
+            for search_query in variants:
+                try:
+                    response = client.get(MIKAN_SEARCH_URL, params={"searchStr": search_query})
+                    response.raise_for_status()
+                except Exception:
+                    continue
+                results = self._parse_mikan_results(response.text)
+                if results:
+                    return self._pick_mikan_result(item, results)
         return None
 
     @staticmethod
-    def _parse_mikan_search(text: str) -> dict | None:
+    def _parse_mikan_results(text: str) -> list[dict]:
         pattern = re.compile(r'<a[^>]+href="/Home/Bangumi/(\d+)"[^>]*>(.*?)</a>', re.S | re.I)
+        results = []
+        seen = set()
         for match in pattern.finditer(text):
+            if match.group(1) in seen:
+                continue
             title_match = re.search(
                 r'<div[^>]*class="[^"]*an-text[^"]*"[^>]*title="([^"]+)"',
                 match.group(2),
@@ -1336,8 +1413,48 @@ class FeaturedLocalizer:
                 continue
             title = _clean_text(title_match.group(1))
             if title and _has_cjk(title):
-                return {"id": match.group(1), "title": title}
-        return None
+                seen.add(match.group(1))
+                results.append({"id": match.group(1), "title": title})
+        return results
+
+    @staticmethod
+    def _parse_mikan_search(text: str) -> dict | None:
+        results = FeaturedLocalizer._parse_mikan_results(text)
+        return results[0] if results else None
+
+    @staticmethod
+    def _pick_mikan_result(item: dict, results: list[dict]) -> dict:
+        source_titles = [
+            item.get("original_title"),
+            item.get("english_title"),
+            item.get("native_title"),
+            item.get("title"),
+            *(item.get("search_titles") or []),
+        ]
+        source_season = next(
+            (number for value in source_titles if (number := _season_number(value))),
+            None,
+        )
+        best = results[0]
+        best_score = -10**9
+        for index, result in enumerate(results):
+            score = max(0, 50 - index * 10)
+            result_season = _season_number(result.get("title"))
+            if source_season:
+                if result_season == source_season:
+                    score += 200
+                elif result_season is None:
+                    score -= 40
+                else:
+                    score -= 150
+            elif result_season and result_season > 1:
+                score -= 60
+            elif result_season == 1:
+                score -= 5
+            if score > best_score:
+                best = result
+                best_score = score
+        return best
 
     def _candidate_queries(self, item: dict, zh_title: str) -> list[str]:
         values = []
