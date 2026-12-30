@@ -416,6 +416,7 @@ class MikanSubscriptionBody(Model):
     auto_download: bool = True
     download_existing: bool = False
     target: Literal["movie", "tv", "anime"] = "anime"
+    subgroup_name: str = Field(default="", max_length=100)
 
 
 class MikanSubscriptionUpdate(Model):
@@ -993,10 +994,18 @@ def create_app(
                     adapter.http.close()
 
     @app.get("/api/search")
-    def search(q: str = ""):
-        if not 1 <= len(q.strip()) <= 100:
+    def search(q: str = "", alt: str = ""):
+        q_clean = q.strip()
+        if not 1 <= len(q_clean) <= 100:
             raise ValueError("请输入 1 至 100 字的关键词")
-        return engine.search(q.strip())
+        alternates = []
+        for value in str(alt or "").split("|"):
+            text = value.strip()
+            if text and len(text) <= 100 and text not in alternates:
+                alternates.append(text)
+        if alternates:
+            return engine.search(q_clean, alternates[:4])
+        return engine.search(q_clean)
 
     @app.post("/api/import")
     def import_resource(body: Import):
@@ -1621,6 +1630,7 @@ def create_app(
             auto_download=body.auto_download,
             download_existing=body.download_existing,
             target=body.target,
+            subgroup_name=body.subgroup_name,
         )
         return {
             "ok": True,
@@ -1659,6 +1669,11 @@ def create_app(
     @app.get("/api/mikan/browse")
     def mikan_browse(year: int | None = None, season: str = ""):
         return engine.mikan.browse_season(year=year, season=season)
+
+    @app.get("/api/mikan/bangumi/{bangumi_id}/groups")
+    def mikan_bangumi_groups(bangumi_id: str):
+        groups = engine.mikan.subgroups(bangumi_id)
+        return {"ok": True, "bangumi_id": str(int(bangumi_id)), "groups": groups}
 
     @app.post("/api/mikan/settings")
     def mikan_settings(body: MikanSettingsBody):

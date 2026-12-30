@@ -602,3 +602,43 @@ def test_tmdb_token_probe_rejects_invalid_and_falls_back_offline(tmp_path):
     assert saved["verified"] is False
     assert "暂时无法连接 TMDB" in saved["warning"]
     assert offline_localizer.public_config()["source"] == "local"
+
+
+def test_tmdb_locale_falls_back_to_traditional_chinese_when_simplified_is_incomplete(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+    languages = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/3/search/movie"
+        language = request.url.params["language"]
+        languages.append(language)
+        row = {
+            "id": 693134,
+            "title": "Dune: Part Three",
+            "original_title": "Dune: Part Three",
+            "overview": "English overview.",
+            "release_date": "2026-12-18",
+            "vote_average": 7.8,
+            "vote_count": 1234,
+        }
+        if language == "zh-TW":
+            row.update(
+                {
+                    "title": "沙丘：第三部",
+                    "overview": "保羅踏上第三部旅程。",
+                }
+            )
+        return httpx.Response(200, json={"results": [row]})
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="eyJtest.token.value",
+    )
+    assert localizer.enrich_many([_simkl_item()]) == 1
+    assert languages == ["zh-CN", "zh-TW"]
+    localized = localizer.apply([_simkl_item()])[0]
+    assert localized["title"] == "沙丘：第三部"
+    assert localized["overview"] == "保羅踏上第三部旅程。"

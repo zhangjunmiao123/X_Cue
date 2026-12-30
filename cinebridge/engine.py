@@ -84,7 +84,7 @@ class Engine:
             connection["config"]
         )
 
-    def search(self, query):
+    def search(self, query, alternates=None):
         results = self.store.imported_resources(query)
         errors = []
         active_sources = [
@@ -98,8 +98,15 @@ class Engine:
             return {"items": results, "errors": errors}
 
         q_clean = query.strip()
+        alt_clean = []
+        for value in alternates or []:
+            text = str(value or "").strip()
+            if text and text.casefold() != q_clean.casefold() and text not in alt_clean:
+                alt_clean.append(text)
+        alt_key = tuple(value.casefold() for value in alt_clean)
         cache_key = (
             q_clean.casefold(),
+            alt_key,
             tuple(
                 (c["id"], c["kind"], c["config"].get("url", ""), c["config"].get("root", ""))
                 for c in active_sources
@@ -114,6 +121,11 @@ class Engine:
         # 若搜索词是“中文 + 空格 + 数字”（如 "沙丘 2"），优先用紧凑词 "沙丘2" 补充检索避免网关空格分词丢失主片源
         compact_q = re.sub(r"([\u4e00-\u9fff])\s+(\d+)\b", r"\1\2", q_clean)
         query_variants = [compact_q, q_clean] if compact_q != q_clean else [q_clean]
+        seen_variants = {value.casefold() for value in query_variants}
+        for value in alt_clean:
+            if value.casefold() not in seen_variants:
+                query_variants.append(value)
+                seen_variants.add(value.casefold())
 
         remote_items = []
         for c in active_sources:
@@ -137,8 +149,8 @@ class Engine:
                         if dedup_k:
                             seen_refs.add(dedup_k)
                         merged_raw.append(item)
-                    # 紧凑片名（如“沙丘2”）已命中充足片源时，无需再发第二次带空格的冗余慢请求
-                    if idx_q == 0 and len(merged_raw) >= 5:
+                    # 英文原名已命中充足片源时，不再请求中文名/其他变体。
+                    if len(merged_raw) >= 5:
                         break
                 if merged_raw:
                     remote_items.extend(self.store.cache_resources(merged_raw, c["id"]))

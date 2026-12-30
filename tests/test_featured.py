@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -15,6 +16,7 @@ from cinebridge.app import create_app
 from cinebridge.core import Store
 from cinebridge.featured import (
     ANILIST_GENRES,
+    FEATURED_LIMIT,
     AniListFeatured,
     FeaturedHub,
     SIMKL_MOVIE_GENRES,
@@ -458,6 +460,12 @@ def test_frontend_contains_featured_and_mikan_surfaces():
         "settings-tmdb-token",
         "/api/cue/tmdb-token",
         "clear-tmdb-token",
+        "topbar-main-tabs",
+        "featured-genre-select",
+        "switchFeaturedCategory",
+        "confirm-mikan-follow-only",
+        "/api/mikan/bangumi/",
+        "mikan-subgroup-select",
         "state.searchTarget",
         'action === "focus-featured"',
         "renderFeaturedBoardHtml",
@@ -479,6 +487,9 @@ def test_frontend_contains_featured_and_mikan_surfaces():
         ".download-confirm-dialog",
         "--synopsis-lines",
         ".featured-synopsis-wrap",
+        ".topbar-main-tabs-wrap",
+        ".featured-genre-select",
+        ".download-subgroup-select",
     ):
         assert marker in css
     assert 'id="open-mikan-btn"' in html
@@ -494,3 +505,43 @@ def test_frontend_contains_featured_and_mikan_surfaces():
     assert 'id="download-dialog"' in html
     assert "overflow-y: auto" in css
     assert "nth-child(n + 7)" not in css
+
+
+def test_featured_limit_is_fifty_for_anilist_and_simkl_site(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 7, 0, tzinfo=SH))
+    per_pages = []
+
+    def anilist_handler(request: httpx.Request) -> httpx.Response:
+        query = json.loads(request.content.decode("utf-8"))["query"]
+        match = re.search(r"perPage: (\d+)", query)
+        per_pages.append(int(match.group(1)))
+        rows = [_media(1000 + index, f"Show {index}") for index in range(60)]
+        return httpx.Response(200, json={"data": {"Page": {"media": rows}}})
+
+    anilist = AniListFeatured(
+        Store(tmp_path / "anilist"),
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(anilist_handler)),
+        clock=clock,
+    )
+    payload = anilist.get_payload()
+    assert len(payload["categories"]) == 3 + len(ANILIST_GENRES)
+    assert all(len(category["items"]) == FEATURED_LIMIT for category in payload["categories"])
+    assert all(value == FEATURED_LIMIT for value in per_pages)
+    assert all(f"TOP {FEATURED_LIMIT}" in category["board_title"] for category in payload["categories"])
+
+    cards = "".join(
+        f"""
+        <table class="rightPostersContainer" id="c{index}">
+          <tr><td><div class="SimklTVPosterImage">
+            <a href="/movies/{index}/site-{index}">
+              <img src="//simkl.in/posters/11/abc{index}_m.jpg" alt="Site {index}" />
+            </a>
+          </div><div class="SimklTVPosterAltText">Site {index}</div></td></tr>
+        </table>"""
+        for index in range(1, 61)
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, text=cards))
+    )
+    items = SimklFeatured._fetch_simkl_site_items(client, "/movies/new/new/", "movie")
+    assert len(items) == FEATURED_LIMIT

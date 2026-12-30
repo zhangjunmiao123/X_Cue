@@ -217,6 +217,40 @@ def test_search_memory_cache_and_resolve_magnet_writeback(tmp_path, monkeypatch)
     assert c["id"] == r1["items"][0]["source_id"]
 
 
+def test_search_uses_chinese_alternate_when_english_has_no_results(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.save_connection(
+        {"name": "GW", "kind": "gateway", "config": {"url": "https://gateway.example", "token": "tok"}}
+    )
+    search_calls = []
+
+    class FakeGateway:
+        def __init__(self, cfg):
+            self.http = type("H", (), {"close": lambda self: None})()
+
+        def search(self, q):
+            search_calls.append(q)
+            if q == "丢失的圣诞礼物":
+                return [
+                    {
+                        "title": "丢失的圣诞礼物 2026 4K",
+                        "name": "The.Man.with.the.Bag.2026.2160p.mkv",
+                        "year": 2026,
+                        "resolution": 2160,
+                        "size": 12345,
+                        "format": "magnet",
+                        "magnet": SAMPLE_MAGNET,
+                    }
+                ]
+            return []
+
+    engine = Engine(store)
+    monkeypatch.setattr(engine, "source", lambda conn: FakeGateway(conn["config"]))
+    result = engine.search("The Man with the Bag", ["丢失的圣诞礼物"])
+    assert [item["title"] for item in result["items"]] == ["丢失的圣诞礼物 2026 4K"]
+    assert search_calls == ["The Man with the Bag", "丢失的圣诞礼物"]
+
+
 def test_engine_tick_slow_network_does_not_block_web_api_lock(tmp_path):
     import threading
     import time

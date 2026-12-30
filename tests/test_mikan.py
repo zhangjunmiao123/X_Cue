@@ -25,6 +25,7 @@ from cinebridge.mikan import (
     normalize_mikan_input,
     parse_feed,
     parse_mikan_schedule,
+    parse_mikan_subgroups,
     release_resolution,
 )
 
@@ -469,6 +470,89 @@ def test_mikan_browse_season_parses_and_caches_weekdays(tmp_path):
     second = tracker.browse_season(2026, "秋")
     assert second == first
     assert len(calls) == 1
+
+
+def test_mikan_subgroups_parse_and_cache(tmp_path):
+    now = 1_800_000_000
+    page = """
+      <div class="subgroup-text" id="1230">
+        <a href="/Home/PublishGroup/1003">Prejudice-Studio</a>
+        <a href="/RSS/Bangumi?bangumiId=4056&amp;subgroupid=1230">RSS</a>
+      </div>
+      <div class="subgroup-text" id="615">
+        <a href="/Home/PublishGroup/392">&#x4E09;&#x660E;&#x6CBB;&#x6446;&#x70C2;&#x7EC4;</a>
+        <a href="/RSS/Bangumi?bangumiId=4056&amp;subgroupid=615">RSS</a>
+      </div>
+    """
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        assert request.url.path == "/Home/Bangumi/4056"
+        return httpx.Response(200, text=page)
+
+    tracker = MikanTracker(
+        _store(tmp_path),
+        lambda title, magnet, target="anime": {"id": "unused"},
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        clock=Clock(now),
+    )
+    groups = tracker.subgroups("4056")
+    assert groups == [
+        {"id": "1230", "name": "Prejudice-Studio"},
+        {"id": "615", "name": "三明治摆烂组"},
+    ]
+    assert tracker.subgroups("4056") == groups
+    assert len(calls) == 1
+
+
+def test_mikan_subscription_persists_selected_subgroup(tmp_path):
+    now = 1_800_000_000
+    feed_state = {
+        "xml": _rss(
+            "Mikan Project - 选定字幕组番",
+            [("[Group] 选定字幕组番 - 01 [1080P]", "sub-ep1", now - 100)],
+        )
+    }
+    sent = []
+    tracker = MikanTracker(
+        _store(tmp_path),
+        lambda title, magnet, target="anime": sent.append((title, magnet, target)) or {"id": "task"},
+        client_factory=lambda: FakeClient(feed_state),
+        clock=Clock(now),
+    )
+    sub = tracker.add_subscription(
+        "https://mikanime.tv/RSS/Bangumi?bangumiId=4056&subgroupid=1230",
+        name="选定字幕组番",
+        download_existing=False,
+        subgroup_name="Prejudice-Studio",
+    )
+    assert sub["subgroup_id"] == "1230"
+    assert sub["subgroup_name"] == "Prejudice-Studio"
+    assert sub["rss_url"] == "https://mikanime.tv/RSS/Bangumi?bangumiId=4056&subgroupid=1230"
+    assert sent == []
+
+
+def test_mikan_api_returns_subgroups(tmp_path):
+    page = """
+      <div class="subgroup-text" id="1230">
+        <a href="/Home/PublishGroup/1003">Prejudice-Studio</a>
+        <a href="/RSS/Bangumi?bangumiId=4056&amp;subgroupid=1230">RSS</a>
+      </div>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=page)
+
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    app.state.engine.mikan._client_factory = lambda: httpx.Client(
+        transport=httpx.MockTransport(handler)
+    )
+    client = TestClient(app)
+    response = client.get("/api/mikan/bangumi/4056/groups")
+    assert response.status_code == 200
+    assert response.json()["groups"] == [{"id": "1230", "name": "Prejudice-Studio"}]
+    assert client.get("/api/mikan/bangumi/not-a-number/groups").status_code == 400
 
 
 def test_mikan_poster_image_proxy_is_validated_and_cached(tmp_path, monkeypatch):

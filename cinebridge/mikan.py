@@ -381,6 +381,31 @@ def parse_mikan_schedule(fragment: str) -> dict[str, list[dict]]:
     return days
 
 
+def parse_mikan_subgroups(text: str) -> list[dict]:
+    """Extract release groups and their RSS ids from a Mikan bangumi page."""
+    groups = []
+    seen = set()
+    pattern = re.compile(
+        r'<div\b[^>]*class="[^"]*subgroup-text[^"]*"[^>]*id="(\d+)"[^>]*>(.*?)</div>',
+        re.S | re.I,
+    )
+    for match in pattern.finditer(text or ""):
+        group_id, block = match.group(1), match.group(2)
+        if group_id in seen:
+            continue
+        name_match = re.search(
+            r'<a\b[^>]*href="/Home/PublishGroup/\d+"[^>]*>(.*?)</a>',
+            block,
+            re.S | re.I,
+        )
+        name = _plain_text(name_match.group(1)) if name_match else ""
+        if not name:
+            continue
+        seen.add(group_id)
+        groups.append({"id": group_id, "name": name})
+    return groups
+
+
 class MikanTracker:
     def __init__(self, store, enqueue, client_factory=None, clock=None):
         self.store = store
@@ -395,6 +420,7 @@ class MikanTracker:
             self._last_poll = 0.0
         self._browse_lock = threading.RLock()
         self._browse_cache: dict[tuple[int, str], tuple[float, dict]] = {}
+        self._subgroup_cache: dict[str, tuple[float, list[dict]]] = {}
 
     def _now(self) -> float:
         return float(self._clock())
@@ -438,6 +464,7 @@ class MikanTracker:
             "rss_url": sub.get("rss_url") or "",
             "bangumi_id": sub.get("bangumi_id") or "",
             "subgroup_id": sub.get("subgroup_id") or "",
+            "subgroup_name": sub.get("subgroup_name") or "",
             "target": str(sub.get("target") or "anime"),
             "enabled": bool(sub.get("enabled", True)),
             "auto_download": bool(sub.get("auto_download", True)),
@@ -513,6 +540,38 @@ class MikanTracker:
             self._browse_cache[cache_key] = (now_ts, payload)
         return payload
 
+    def subgroups(self, bangumi_id) -> list[dict]:
+        value = str(bangumi_id or "").strip()
+        if not value.isdigit() or not (1 <= len(value) <= 9):
+            raise ValueError("Mikan 番剧 ID 格式不正确")
+        value = str(int(value))
+        now_ts = self._now()
+        with self._browse_lock:
+            cached = self._subgroup_cache.get(value)
+            if cached and now_ts - cached[0] < 900:
+                return [dict(group) for group in cached[1]]
+        client = self._client_factory()
+        try:
+            response = client.get(
+                f"{MIKAN_BASE}/Home/Bangumi/{value}",
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "zh-CN,zh;q=0.9",
+                },
+            )
+            response.raise_for_status()
+            groups = parse_mikan_subgroups(response.text)
+        except Exception:
+            raise ValueError("Mikan 字幕组暂时无法读取，请稍后重试") from None
+        finally:
+            with contextlib.suppress(Exception):
+                client.close()
+        if not groups:
+            raise ValueError("Mikan 未返回该番剧的字幕组")
+        with self._browse_lock:
+            self._subgroup_cache[value] = (now_ts, [dict(group) for group in groups])
+        return groups
+
     def add_subscription(
         self,
         input_value: str,
@@ -520,6 +579,7 @@ class MikanTracker:
         auto_download: bool = True,
         download_existing: bool = False,
         target: str = "anime",
+        subgroup_name: str = "",
     ) -> dict:
         target = str(target or "anime").strip().lower()
         if target not in ("movie", "tv", "anime"):
@@ -546,6 +606,9 @@ class MikanTracker:
             "rss_url": normalized["rss_url"],
             "bangumi_id": normalized["bangumi_id"],
             "subgroup_id": normalized["subgroup_id"],
+            "subgroup_name": (
+                (str(subgroup_name or "").strip()[:100] if normalized["subgroup_id"] else "")
+            ),
             "enabled": True,
             "auto_download": bool(auto_download),
             "target": target,

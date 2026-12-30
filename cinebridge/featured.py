@@ -25,6 +25,8 @@ from . import __version__
 
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+FEATURED_LIMIT = 50
+_BOARD_TOP_RE = re.compile(r"TOP \d+$")
 ANILIST_URL = "https://graphql.anilist.co"
 USER_AGENT = f"X_Cue/{__version__} (self-hosted media dashboard; https://github.com/zhangjunmiao123/X_Cue)"
 DOUBAN_SUGGEST_URL = "https://movie.douban.com/j/subject_suggest"
@@ -34,6 +36,13 @@ MIKAN_SEARCH_URL = "https://mikanime.tv/Home/Search"
 TMDB_API_BASE = "https://api.tmdb.org"
 TMDB_TOKEN_ENVS = ("X_CUE_TMDB_TOKEN", "TMDB_READ_ACCESS_TOKEN")
 TMDB_TOKEN_SETTING = "tmdb_read_access_token_encrypted"
+TMDB_LOCALE_VERSION = 2
+
+
+def _board_title_with_count(title: str, count: int) -> str:
+    return _BOARD_TOP_RE.sub(f"TOP {count}", str(title or ""))
+
+
 DESKTOP_BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -568,7 +577,7 @@ class DailyFeaturedSource:
     cache_key = ""
     # Bump when the per-item payload shape changes so today's cached payload is
     # replaced instead of being served without the new fields.
-    CACHE_VERSION = 4
+    CACHE_VERSION = 5
     RETRY_DELAY = 15 * 60
 
     def __init__(self, store, client_factory=None, clock=None):
@@ -685,10 +694,10 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "AniList 全站正在升温",
-                "board_title": "近期热门动画 TOP 20",
+                "board_title": f"近期热门动画 TOP {FEATURED_LIMIT}",
                 "eyebrow": "ANILIST TRENDING",
                 "query": "sort: [TRENDING_DESC]",
-                "per_page": 24,
+                "per_page": FEATURED_LIMIT,
             },
             {
                 "id": "anime_season",
@@ -696,10 +705,10 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": f"{year} {season_label}新番",
-                "board_title": "当季新番 TOP 20",
+                "board_title": f"当季新番 TOP {FEATURED_LIMIT}",
                 "eyebrow": "ANILIST DAILY",
                 "query": f"season: {season}, seasonYear: {year}, sort: [POPULARITY_DESC]",
-                "per_page": 24,
+                "per_page": FEATURED_LIMIT,
             },
             {
                 "id": "anime_top",
@@ -707,10 +716,10 @@ class AniListFeatured(DailyFeaturedSource):
                 "group": "anime",
                 "kind": "ranking",
                 "subtitle": "高人气口碑之作",
-                "board_title": "高分动画 TOP 20",
+                "board_title": f"高分动画 TOP {FEATURED_LIMIT}",
                 "eyebrow": "ANILIST TOP RATED",
                 "query": "sort: [SCORE_DESC]",
-                "per_page": 50,
+                "per_page": FEATURED_LIMIT,
                 "popularity_min": 20000,
             },
         ]
@@ -723,10 +732,10 @@ class AniListFeatured(DailyFeaturedSource):
                     "group": "anime",
                     "kind": "ranking",
                     "subtitle": f"AniList {label}类型",
-                    "board_title": f"{label}动画 TOP 20",
+                    "board_title": f"{label}动画 TOP {FEATURED_LIMIT}",
                     "eyebrow": "ANILIST GENRE",
                     "query": f"genre: {json.dumps(genre)}, sort: [POPULARITY_DESC]",
-                    "per_page": 24,
+                    "per_page": FEATURED_LIMIT,
                 }
             )
         categories = []
@@ -741,7 +750,7 @@ class AniListFeatured(DailyFeaturedSource):
                     "group": spec["group"],
                     "kind": spec["kind"],
                     "subtitle": spec["subtitle"],
-                    "board_title": spec["board_title"],
+                    "board_title": _board_title_with_count(spec["board_title"], len(items)),
                     "eyebrow": spec["eyebrow"],
                     "source": self.source_id,
                     "items": items,
@@ -774,7 +783,7 @@ class AniListFeatured(DailyFeaturedSource):
                 if not item.get("poster"):
                     continue
                 items.append(item)
-                if len(items) >= 20:
+                if len(items) >= FEATURED_LIMIT:
                     break
             return items
 
@@ -791,7 +800,7 @@ class AniListFeatured(DailyFeaturedSource):
                 for row in rows
                 if int(row.get("popularity") or 0) >= popularity_min and row.get("format") != "MUSIC"
             ]
-        items = [_media_item(row, index + 1) for index, row in enumerate(rows[:20])]
+        items = [_media_item(row, index + 1) for index, row in enumerate(rows[:FEATURED_LIMIT])]
         return [item for item in items if item.get("poster")]
 
     @staticmethod
@@ -841,8 +850,12 @@ class SimklFeatured(DailyFeaturedSource):
     def _fetch_categories(self, client, now: datetime):
         movies = self._get_trending(client, "movies")
         series = self._get_trending(client, "tv")
-        movie_items = [self._simkl_item(row, "movie", index + 1) for index, row in enumerate(movies[:20])]
-        tv_items = [self._simkl_item(row, "tv", index + 1) for index, row in enumerate(series[:20])]
+        movie_items = [
+            self._simkl_item(row, "movie", index + 1) for index, row in enumerate(movies[:FEATURED_LIMIT])
+        ]
+        tv_items = [
+            self._simkl_item(row, "tv", index + 1) for index, row in enumerate(series[:FEATURED_LIMIT])
+        ]
         if not movie_items or not tv_items:
             raise FeaturedError("Simkl 榜单为空")
         site_specs = [
@@ -853,7 +866,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "path": "/movies/new/new/",
                 "name": "最新上线",
                 "subtitle": "Simkl 已上线新片",
-                "board_title": "最新上线电影 TOP 20",
+                "board_title": f"最新上线电影 TOP {FEATURED_LIMIT}",
                 "eyebrow": "SIMKL NEW",
                 "genre_label": "",
             },
@@ -864,7 +877,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "path": "/movies/all/top-rated/all-years/",
                 "name": "高分电影",
                 "subtitle": "Simkl 全年代 Top Rated",
-                "board_title": "高分电影 TOP 20",
+                "board_title": f"高分电影 TOP {FEATURED_LIMIT}",
                 "eyebrow": "SIMKL TOP RATED",
                 "genre_label": "",
             },
@@ -878,7 +891,7 @@ class SimklFeatured(DailyFeaturedSource):
                     "path": f"/movies/{slug}/",
                     "name": label,
                     "subtitle": f"Simkl {label}电影",
-                    "board_title": f"{label}电影 TOP 20",
+                    "board_title": f"{label}电影 TOP {FEATURED_LIMIT}",
                     "eyebrow": "SIMKL GENRE",
                     "genre_label": label,
                 }
@@ -892,7 +905,7 @@ class SimklFeatured(DailyFeaturedSource):
                     "path": "/tv/premieres/new/",
                     "name": "最新上线",
                     "subtitle": "Simkl 已上线新剧",
-                    "board_title": "最新上线剧集 TOP 20",
+                "board_title": f"最新上线剧集 TOP {FEATURED_LIMIT}",
                     "eyebrow": "SIMKL NEW",
                     "genre_label": "",
                 },
@@ -903,7 +916,7 @@ class SimklFeatured(DailyFeaturedSource):
                     "path": "/tv/all/top-rated/all-years/",
                     "name": "高分剧集",
                     "subtitle": "Simkl 全年代 Top Rated",
-                    "board_title": "高分剧集 TOP 20",
+                "board_title": f"高分剧集 TOP {FEATURED_LIMIT}",
                     "eyebrow": "SIMKL TOP RATED",
                     "genre_label": "",
                 },
@@ -918,7 +931,7 @@ class SimklFeatured(DailyFeaturedSource):
                     "path": f"/tv/{slug}/",
                     "name": label,
                     "subtitle": f"Simkl {label}剧集",
-                    "board_title": f"{label}剧集 TOP 20",
+                    "board_title": f"{label}剧集 TOP {FEATURED_LIMIT}",
                     "eyebrow": "SIMKL GENRE",
                     "genre_label": label,
                 }
@@ -947,7 +960,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "热门电影",
                 "movie",
                 "Simkl 本周电影趋势",
-                "热门电影 TOP 20",
+                f"热门电影 TOP {FEATURED_LIMIT}",
                 "SIMKL TRENDING",
                 movie_items,
             )
@@ -971,7 +984,7 @@ class SimklFeatured(DailyFeaturedSource):
                 "热门剧集",
                 "tv",
                 "Simkl 本周剧集趋势",
-                "热门剧集 TOP 20",
+                f"热门剧集 TOP {FEATURED_LIMIT}",
                 "SIMKL TRENDING",
                 tv_items,
             )
@@ -998,7 +1011,7 @@ class SimklFeatured(DailyFeaturedSource):
             "group": group,
             "kind": "ranking",
             "subtitle": subtitle,
-            "board_title": board_title,
+            "board_title": _board_title_with_count(board_title, len(items)),
             "eyebrow": eyebrow,
             "source": self.source_id,
             "items": items,
@@ -1015,7 +1028,7 @@ class SimklFeatured(DailyFeaturedSource):
             },
         )
         response.raise_for_status()
-        return SimklFeatured._parse_simkl_site_items(response.text, kind, genre_label)[:20]
+        return SimklFeatured._parse_simkl_site_items(response.text, kind, genre_label)[:FEATURED_LIMIT]
 
     @staticmethod
     def _parse_simkl_site_items(text: str, kind: str, genre_label: str = "") -> list[dict]:
@@ -1122,7 +1135,10 @@ class SimklFeatured(DailyFeaturedSource):
                 continue
             scored.append((rating, votes, row))
         scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
-        return [self._simkl_item(row, kind, index + 1) for index, (_, _, row) in enumerate(scored[:20])]
+        return [
+            self._simkl_item(row, kind, index + 1)
+            for index, (_, _, row) in enumerate(scored[:FEATURED_LIMIT])
+        ]
 
     def _simkl_item(self, row: dict, kind: str, rank: int) -> dict:
         rating, votes = _simkl_rating(row)
@@ -1282,9 +1298,17 @@ class FeaturedLocalizer:
             self._tmdb_token = resolved
             self._tmdb_token_source = source
             cleared = 0
-            # 用户主动保存令牌时，重新尝试此前没有 TMDB 匹配的条目。
+            # 用户主动保存令牌时，重新尝试没有完整 TMDB 中文资料的条目。
             if resolved and (value or changed):
-                stale = [key for key, entry in self._entries.items() if not entry.get("tmdb_id")]
+                stale = [
+                    key
+                    for key, entry in self._entries.items()
+                    if not (
+                        entry.get("tmdb_id")
+                        and _has_cjk(entry.get("title"))
+                        and _has_cjk(entry.get("overview"))
+                    )
+                ]
                 for key in stale:
                     self._entries.pop(key, None)
                 cleared = len(stale)
@@ -1341,6 +1365,17 @@ class FeaturedLocalizer:
         # Once a TMDB token is added, earlier Mikan/Douban-only entries should
         # be revisited so the better localization can take effect immediately.
         if self._tmdb_token and not entry.get("tmdb_attempted"):
+            return False
+        if (
+            self._tmdb_token
+            and entry.get("tmdb_attempted")
+            and int(entry.get("tmdb_locale_version") or 0) < TMDB_LOCALE_VERSION
+            and not (
+                entry.get("tmdb_id")
+                and _has_cjk(entry.get("title"))
+                and _has_cjk(entry.get("overview"))
+            )
+        ):
             return False
         try:
             age = now_ts - float(entry.get("fetched_at") or 0)
@@ -1564,22 +1599,35 @@ class FeaturedLocalizer:
                 continue
             seen.add(key)
             for media_type in media_types:
-                try:
-                    payload = self._tmdb_get(
-                        client,
-                        f"/3/search/{media_type}",
-                        {
-                            "query": query,
-                            "language": "zh-CN",
-                            "include_adult": "false",
-                        },
-                    )
-                except Exception:
-                    continue
-                rows = payload.get("results") if isinstance(payload.get("results"), list) else []
-                picked = self._pick_tmdb_result(rows, item, media_type)
-                if picked:
-                    return picked
+                best: dict = {}
+                for language in ("zh-CN", "zh-TW", "zh-HK"):
+                    try:
+                        payload = self._tmdb_get(
+                            client,
+                            f"/3/search/{media_type}",
+                            {
+                                "query": query,
+                                "language": language,
+                                "include_adult": "false",
+                            },
+                        )
+                    except Exception:
+                        continue
+                    rows = payload.get("results") if isinstance(payload.get("results"), list) else []
+                    picked = self._pick_tmdb_result(rows, item, media_type)
+                    if not picked:
+                        # zh-CN 都找不到候选时，换繁体语言不会得到新的候选集。
+                        if language == "zh-CN":
+                            break
+                        continue
+                    for field, value in picked.items():
+                        if value and not best.get(field):
+                            best[field] = value
+                    # 已拿到完整中文标题与简介时，不再请求繁体中文兜底。
+                    if _has_cjk(best.get("title")) and _has_cjk(best.get("overview")):
+                        break
+                if best:
+                    return best
         return {}
 
     def _pick_tmdb_result(self, rows: list[dict], item: dict, media_type: str) -> dict:
@@ -1601,8 +1649,6 @@ class FeaturedLocalizer:
             localized_title = str(row.get("name" if media_type == "tv" else "title") or "").strip()
             original_title = str(row.get("original_name" if media_type == "tv" else "original_title") or "").strip()
             overview = _clean_text(row.get("overview") or "", limit=1600)
-            if not (_has_cjk(localized_title) or _has_cjk(overview)):
-                continue
             row_keys = {
                 key
                 for key in (_title_key(localized_title), _title_key(original_title))
@@ -1755,6 +1801,7 @@ class FeaturedLocalizer:
                     break
         entry["ok"] = bool(entry.get("overview"))
         entry["tmdb_attempted"] = bool(self._tmdb_token)
+        entry["tmdb_locale_version"] = TMDB_LOCALE_VERSION if self._tmdb_token else 0
         return entry
 
     def _mikan_lookup(self, client, item: dict) -> dict | None:

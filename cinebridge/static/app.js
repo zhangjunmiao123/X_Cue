@@ -29,6 +29,8 @@
   const tasksPillLabel = $("#tasks-pill-label");
   const syncDoubanTopBtn = $("#sync-douban-top");
   const openSettingsBtn = $("#open-settings");
+  const topbar = $(".topbar");
+  const topbarMainTabs = $("#topbar-main-tabs");
   const brandLink = $("#brand-link");
   const toastEl = $("#toast");
   const toastText = $("#toast-text");
@@ -1881,6 +1883,15 @@
     tabFeatured.setAttribute("aria-selected", String(isFeatured));
     tabMine.classList.toggle("active", !isFeatured);
     tabMine.setAttribute("aria-selected", String(!isFeatured));
+
+    const showMainTabs = isHome && isFeatured;
+    topbar?.classList.toggle("has-main-tabs", showMainTabs);
+    if (topbarMainTabs) {
+      topbarMainTabs.hidden = !showMainTabs;
+      topbarMainTabs.innerHTML = showMainTabs
+        ? `<div class="featured-main-tabs" role="tablist" aria-label="推荐主标签">${renderFeaturedMainTabsHtml()}</div>`
+        : "";
+    }
   }
 
   function computeHeroTitle() {
@@ -2493,8 +2504,13 @@
 
   function renderFeaturedRailHtml() {
     const group = activeFeaturedGroup();
-    return featuredCategories()
-      .filter((category) => !group || (category.group || "") === group.id)
+    const categories = featuredCategories().filter(
+      (category) => !group || (category.group || "") === group.id,
+    );
+    const fixed = categories.slice(0, 3);
+    const genres = categories.slice(3);
+    const activeGenre = genres.find((category) => category.id === state.featuredCategory) || null;
+    const fixedHtml = fixed
       .map((category, index) => {
         const active = category.id === state.featuredCategory;
         const sourceName =
@@ -2515,6 +2531,38 @@
           </button>`;
       })
       .join("");
+    if (!genres.length) return fixedHtml;
+    const options = genres
+      .map(
+        (category) =>
+          `<option value="${esc(category.id)}" ${activeGenre?.id === category.id ? "selected" : ""}>${esc(category.name)}</option>`,
+      )
+      .join("");
+    return `${fixedHtml}
+      <label class="featured-genre-picker">
+        <span class="sr-only">更多类型</span>
+        <select
+          id="featured-genre-select"
+          class="featured-genre-select ${activeGenre ? "active" : ""}"
+          aria-label="更多类型"
+        >
+          <option value="" disabled>更多类型${genres.length ? `（${genres.length}）` : ""}</option>
+          ${options}
+        </select>
+      </label>`;
+  }
+
+  function switchFeaturedCategory(nextCategory) {
+    if (!nextCategory || nextCategory === state.featuredCategory) return;
+    const curItems = currentDeckItems();
+    if (curItems.length > 0) {
+      const curRound = Math.round(state.phys.pos);
+      state.savedPosByDeck[activeDeckPositionKey()] =
+        curItems.length >= 8 ? wrapIndex(curRound, curItems.length) : clamp(curRound, 0, curItems.length - 1);
+    }
+    state.featuredCategory = nextCategory;
+    saveFeaturedCategory(nextCategory);
+    renderHomeView({ animate: true, choreo: "switch" });
   }
 
   function renderFeaturedMainTabsHtml() {
@@ -2795,9 +2843,6 @@
                <div class="featured-backdrop" id="featured-backdrop" aria-hidden="true">
                 <div class="featured-backdrop-layer"></div>
                 <div class="featured-backdrop-layer"></div>
-              </div>
-              <div class="featured-main-tabs-wrap">
-                <div class="featured-main-tabs" role="tablist" aria-label="推荐主标签">${renderFeaturedMainTabsHtml()}</div>
               </div>
               ${noticeHtml ? `<div class="featured-source-notice">${noticeHtml}</div>` : ""}`
             : `<header class="hero-header">
@@ -3805,12 +3850,15 @@
             </div>`
           : "";
         const checked = sub.last_checked ? formatRelativeTime(sub.last_checked) : "未检查";
+        const groupLabel = sub.subgroup_id
+          ? sub.subgroup_name || `字幕组 #${sub.subgroup_id}`
+          : "全部字幕组";
         return `
           <li class="mikan-card">
             <div class="mikan-card-head">
               <div class="mikan-card-title-wrap">
                 <div class="mikan-card-title">${esc(sub.name || "Mikan 追番")}</div>
-                <div class="help mikan-card-sub">上次检查 ${esc(checked)} · ${sub.auto_download ? "自动下载开" : "自动下载关"}</div>
+                <div class="help mikan-card-sub">${esc(groupLabel)} · 上次检查 ${esc(checked)} · ${sub.auto_download ? "自动下载开" : "自动下载关"}</div>
               </div>
               <div class="row-actions">
                 <button type="button" class="text-link" data-action="mikan-toggle" data-sid="${esc(sub.id)}" data-auto="${sub.auto_download ? "1" : "0"}">${
@@ -3855,7 +3903,7 @@
             <button type="button" class="ghost btn-sm" data-action="mikan-check">立即检查</button>
           </div>
         </div>
-        <p class="help mikan-intro">每 ${pollMinutes} 分钟检查一次。添加时会先把当前 RSS 条目标记为已有，只有之后的新剧集才会自动下载；同一集出现多个字幕组版本时，会按你的清晰度偏好只选一条。任务提交后会尝试使用迅雷的动画分类目录；若目录还没有目录 ID，会回落默认目录并在任务消息中提示。</p>
+        <p class="help mikan-intro">每 ${pollMinutes} 分钟检查一次。在追番页点“追番”时会先让你选择字幕组，“仅追番”只加入后续追更，“追番并下载”会同时补下该字幕组已有的全部剧集；手动在下方粘贴 RSS/链接/ID 时，当前条目作为基线，只下载之后的新剧集。每集按当前清晰度偏好只选一条，任务默认使用【动画】目录，目录不可用时会直接提示。</p>
         <form id="mikan-add-form" class="mikan-add-form stack">
           <div class="mikan-form-head">
             <span class="setting-title">添加追番</span>
@@ -4718,7 +4766,35 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     }
   }
 
-  async function runSearch(query) {
+  function featuredSearchAlternates(query) {
+    const key = String(query || "").trim().toLocaleLowerCase();
+    if (!key) return [];
+    for (const category of featuredCategories()) {
+      for (const raw of category.items || []) {
+        const values = [
+          raw.search_query,
+          raw.english_title,
+          raw.original_title,
+          raw.native_title,
+          raw.title,
+          ...(Array.isArray(raw.search_titles) ? raw.search_titles : []),
+        ]
+          .map((value) => String(value || "").trim())
+          .filter(Boolean);
+        if (!values.some((value) => value.toLocaleLowerCase() === key)) continue;
+        const alternates = [];
+        for (const value of values) {
+          if (value.toLocaleLowerCase() === key || alternates.includes(value)) continue;
+          alternates.push(value);
+          if (alternates.length >= 4) break;
+        }
+        return alternates;
+      }
+    }
+    return [];
+  }
+
+  async function runSearch(query, alternates = []) {
     const q = (query || "").trim();
     if (!q) return;
     if (searchInput && document.activeElement === searchInput) {
@@ -4736,7 +4812,17 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     openSearchDrawer(false);
 
     try {
-      const res = await api(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+      const altList = [];
+      for (const value of alternates?.length ? alternates : featuredSearchAlternates(q)) {
+        const text = String(value || "").trim();
+        if (!text || text.toLocaleLowerCase() === q.toLocaleLowerCase() || altList.includes(text)) continue;
+        if (text.length > 100) continue;
+        altList.push(text);
+        if (altList.length >= 4) break;
+      }
+      const searchParams = new URLSearchParams({ q });
+      if (altList.length) searchParams.set("alt", altList.join("|"));
+      const res = await api(`/api/search?${searchParams.toString()}`, { signal: controller.signal });
       if (seq !== state.searchSeq) return;
       state.searchAbort = null;
       state.searching = false;
@@ -4947,8 +5033,27 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     }
     const isMikan = ctx.kind === "mikan";
     const title = String(ctx.subjectTitle || "").trim();
+    const subgroups = isMikan && Array.isArray(ctx.subgroups) ? ctx.subgroups : [];
+    const selectedSubgroupId = String(ctx.subgroupId || "");
+    const subgroupOptions = subgroups
+      .map(
+        (group) =>
+          `<option value="${esc(group.id)}" data-name="${esc(group.name)}" ${
+            selectedSubgroupId === String(group.id) ? "selected" : ""
+          }>${esc(group.name)}</option>`,
+      )
+      .join("");
+    const subgroupPickerHtml = isMikan
+      ? ctx.subgroupsError
+        ? `<p class="download-subgroup-error">${esc(ctx.subgroupsError)}</p>`
+        : `<label class="field-label" for="mikan-subgroup-select">字幕组（必选）</label>
+           <select id="mikan-subgroup-select" class="select download-subgroup-select" aria-label="选择字幕组">
+             <option value="">请选择字幕组</option>
+             ${subgroupOptions}
+           </select>`
+      : "";
     const note = isMikan
-      ? "将按全部字幕组订阅，并按当前清晰度偏好下载首次追番时已有的全部剧集；之后的新集会自动继续下载。"
+      ? "只会订阅你选择的字幕组。选择“仅追番”只加入追番列表；选择“追番并下载”会同时下载该字幕组已有的全部剧集（按当前清晰度偏好每集只选一条），之后的新集都会自动继续下载。"
       : "确认后才会把任务提交给 NAS 迅雷。本次可选择以下三个目录之一。";
     const options = DOWNLOAD_DIR_ORDER.map((category) => {
       const dir = xunleiDirForCategory(category);
@@ -4970,14 +5075,27 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           <span class="download-dir-state">${available ? "可用" : "不可用"}</span>
         </button>`;
     }).join("");
-    const canConfirm = Boolean(ctx.target && xunleiDirForCategory(ctx.target)?.available);
+    const groupReady = !isMikan || Boolean(selectedSubgroupId);
+    const canConfirm = Boolean(groupReady && ctx.target && xunleiDirForCategory(ctx.target)?.available);
     downloadDialogBody.innerHTML = `
       <div class="download-confirm">
-        <h3 class="download-confirm-title">${isMikan ? "追番并下载已有剧集" : "选择下载目录"}</h3>
+        <h3 class="download-confirm-title">${isMikan ? "选择字幕组并追番" : "选择下载目录"}</h3>
         <p class="download-confirm-desc">${title ? `《${esc(title)}》` : ""}${esc(note)}</p>
+        ${
+          isMikan
+            ? `<div class="download-subgroup-picker">
+                 ${subgroupPickerHtml}
+               </div>`
+            : ""
+        }
         <div class="download-dir-list" role="radiogroup" aria-label="迅雷下载目录">${options}</div>
         <div class="download-confirm-actions">
           <button type="button" class="ghost btn-sm" data-action="close-download-dialog">取消</button>
+          ${
+            isMikan
+              ? `<button type="button" class="secondary btn-sm" data-action="confirm-mikan-follow-only" ${canConfirm ? "" : "disabled"}>仅追番</button>`
+              : ""
+          }
           <button type="button" class="primary btn-sm" data-action="confirm-download" ${canConfirm ? "" : "disabled"}>
             ${isMikan ? "追番并下载" : "确认下载"}
           </button>
@@ -5009,12 +5127,30 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       subjectTitle,
       target: "",
       requestedTarget,
+      subgroups: [],
+      subgroupsError: "",
+      subgroupId: "",
+      subgroupName: "",
       error: "",
     };
     const session = state.downloadConfirm;
-    downloadDialogBody.innerHTML = `<div class="download-confirm"><p class="download-confirm-desc">正在读取迅雷下载目录…</p></div>`;
+    downloadDialogBody.innerHTML = `<div class="download-confirm"><p class="download-confirm-desc">${
+      resourceMode ? "正在读取迅雷下载目录…" : "正在读取字幕组和迅雷下载目录…"
+    }</p></div>`;
     if (!downloadDialog.open) downloadDialog.showModal();
-    await loadXunleiDownloadDirs();
+    const groupsPromise = resourceMode
+      ? Promise.resolve()
+      : api(`/api/mikan/bangumi/${encodeURIComponent(context.bangumiId || "")}/groups`)
+          .then((payload) => {
+            if (state.downloadConfirm !== session) return;
+            session.subgroups = Array.isArray(payload?.groups) ? payload.groups : [];
+            if (!session.subgroups.length) session.subgroupsError = "该番剧暂无可选字幕组";
+          })
+          .catch((err) => {
+            if (state.downloadConfirm !== session) return;
+            session.subgroupsError = sanitizeUserErrorMessage(err, "读取字幕组失败，请稍后重试");
+          });
+    await Promise.all([loadXunleiDownloadDirs(), groupsPromise]);
     if (!downloadDialog.open || state.downloadConfirm !== session) return;
     if (state.xunleiDirsError) {
       session.error = state.xunleiDirsError;
@@ -5028,17 +5164,29 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     if (downloadDialog?.open) downloadDialog.close();
   }
 
-  async function subscribeMikanCard(bangumiId, title, target) {
-    showToast("正在追番并读取已有剧集…");
+  async function subscribeMikanCard(
+    bangumiId,
+    title,
+    target,
+    downloadExisting = true,
+    subgroupId = "",
+    subgroupName = "",
+  ) {
+    showToast(downloadExisting ? "正在追番并读取已有剧集…" : "正在读取该字幕组 RSS 并加入追番…");
     try {
+      const rssParams = new URLSearchParams({
+        bangumiId: String(bangumiId || ""),
+        subgroupid: String(subgroupId || ""),
+      });
       const result = await api("/api/mikan/subscriptions", {
         method: "POST",
         body: {
-          input: String(bangumiId || ""),
+          input: `https://mikanime.tv/RSS/Bangumi?${rssParams.toString()}`,
           name: String(title || ""),
           auto_download: true,
-          download_existing: true,
+          download_existing: Boolean(downloadExisting),
           target,
+          subgroup_name: String(subgroupName || ""),
         },
       });
       await loadState({ silent: true });
@@ -5049,7 +5197,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     }
   }
 
-  async function confirmDownloadDialog() {
+  async function confirmDownloadDialog({ downloadExisting = true } = {}) {
     const ctx = state.downloadConfirm;
     if (!ctx) return;
     const target = ctx.target;
@@ -5060,7 +5208,18 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     if (downloadDialog?.open) downloadDialog.close();
     state.downloadConfirm = null;
     if (ctx.kind === "mikan") {
-      await subscribeMikanCard(ctx.bangumiId, ctx.subjectTitle || ctx.title, target);
+      if (!ctx.subgroupId) {
+        showToast("请选择字幕组");
+        return;
+      }
+      await subscribeMikanCard(
+        ctx.bangumiId,
+        ctx.subjectTitle || ctx.title,
+        target,
+        downloadExisting,
+        ctx.subgroupId,
+        ctx.subgroupName,
+      );
     } else {
       const btn = ctx.btn;
       const oldText = btn?.textContent || "";
@@ -5279,18 +5438,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           renderHomeView({ animate: true, choreo: "switch" });
         }
       } else if (action === "featured-category") {
-        const nextCategory = btn.dataset.cat || "";
-        if (nextCategory && nextCategory !== state.featuredCategory) {
-          const curItems = currentDeckItems();
-          if (curItems.length > 0) {
-            const curRound = Math.round(state.phys.pos);
-            state.savedPosByDeck[activeDeckPositionKey()] =
-              curItems.length >= 8 ? wrapIndex(curRound, curItems.length) : clamp(curRound, 0, curItems.length - 1);
-          }
-          state.featuredCategory = nextCategory;
-          saveFeaturedCategory(nextCategory);
-          renderHomeView({ animate: true, choreo: "switch" });
-        }
+        switchFeaturedCategory(btn.dataset.cat || "");
       } else if (action === "focus-featured") {
         focusFeaturedIndex(Number(btn.dataset.index));
       } else if (action === "refresh-featured") {
@@ -5320,6 +5468,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         }
       } else if (action === "confirm-download") {
         await confirmDownloadDialog();
+      } else if (action === "confirm-mikan-follow-only") {
+        await confirmDownloadDialog({ downloadExisting: false });
       } else if (action === "clear-tmdb-token") {
         if (btn.disabled) return;
         const confirmed = window.confirm(
@@ -5343,6 +5493,10 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         });
       } else if (action === "open-mikan") {
         openMikanDrawer();
+      } else if (action === "open-settings-douban") {
+        openSettingsDialog({ focusDouban: true });
+      } else if (action === "open-settings-advanced") {
+        openSettingsDialog({ openAdvanced: true });
       } else if (action === "close-dialog") {
         closeDialog();
       } else if (action === "close-drawer") {
@@ -6143,6 +6297,21 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
   });
 
   document.addEventListener("change", async (e) => {
+    if (e.target.id === "featured-genre-select") {
+      switchFeaturedCategory(String(e.target.value || ""));
+      return;
+    }
+    if (e.target.id === "mikan-subgroup-select") {
+      const ctx = state.downloadConfirm;
+      if (ctx) {
+        const option = e.target.selectedOptions?.[0];
+        ctx.subgroupId = String(e.target.value || "");
+        ctx.subgroupName = String(option?.dataset?.name || option?.textContent || "").trim();
+        if (ctx.subgroupId === "") ctx.subgroupName = "";
+        renderDownloadConfirmDialog();
+      }
+      return;
+    }
     if (e.target.id === "mikan-season-select") {
       const [year, season] = String(e.target.value || "").split("|");
       if (year && season) {
