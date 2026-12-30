@@ -2491,7 +2491,7 @@ dialog > #toast {
 .featured-synopsis-wrap {
   --synopsis-lines: 4;
   width: min(860px, 94%);
-  height: 123px;
+  height: 128px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -4166,14 +4166,14 @@ dialog > #toast {
 @media (min-height: 1000px) and (min-width: 641px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 5;
-    height: 143px;
+    height: 148px;
   }
 }
 
 @media (max-height: 800px) and (min-width: 981px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 3;
-    height: 104px;
+    height: 109px;
   }
 
   .featured-synopsis {

@@ -1606,13 +1606,14 @@
     if (!item) return "";
     const parts = [];
     if (item.year) parts.push(String(item.year));
-    if (item.genreLabels?.length) parts.push(item.genreLabels.slice(0, 3).join(" / "));
+    // Keep the stage summary on one line: year, TMDB, director and leads must all stay visible.
+    if (item.genreLabels?.length) parts.push(item.genreLabels.slice(0, 2).join(" / "));
     if (item.tmdbRating) {
       const votes = item.tmdbVotes ? `（${Number(item.tmdbVotes).toLocaleString("zh-CN")} 人评分）` : "";
       parts.push(`TMDB ${Number(item.tmdbRating).toFixed(1)}${votes}`);
     }
-    if (item.directors?.length) parts.push(`导演 ${item.directors.slice(0, 3).join(" / ")}`);
-    if (item.actors?.length) parts.push(`主演 ${item.actors.slice(0, 6).join(" / ")}`);
+    if (item.directors?.length) parts.push(`导演 ${item.directors.slice(0, 2).join(" / ")}`);
+    if (item.actors?.length) parts.push(`主演 ${item.actors.slice(0, 3).join(" / ")}`);
     if (!parts.length) {
       if (item.formatLabel) parts.push(item.formatLabel);
       if (item.statusLabel && item.formatLabel !== "电影") parts.push(item.statusLabel);
@@ -1808,6 +1809,14 @@
       .then((payload) => {
         if (!payload || !Object.keys(payload).length) return;
         applyFeaturedDetail(item, payload);
+        // The stage rebuilds entry objects on every frame, so update the visible line directly.
+        // Do not depend on the later surface refresh surviving unrelated UI work.
+        if (currentFeaturedCenterItem()?.key === item.key) {
+          const factsEl = $("#featured-facts");
+          if (factsEl) factsEl.textContent = featuredFactsText(item);
+          const synopsisEl = $("#featured-synopsis");
+          if (synopsisEl && item.overview) synopsisEl.textContent = String(item.overview).trim();
+        }
         if (featuredDialog?.open && currentFeaturedCenterItem()?.key === item.key) {
           featuredDialogBody.innerHTML = featuredDetailHtml(item);
         }

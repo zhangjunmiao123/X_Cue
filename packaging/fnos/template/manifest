@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 0.8.2 修复 Mikan 内嵌预览样式与广告、补充详情一行摘要、统一类型切换样式、修复 Mikan 番名底色并增强搜索别名回退；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
+changelog                  = 0.8.3 修复主舞台摘要异步回填和单行截断，确保年份、TMDB 评分与评分数、导演、主演在简介上方完整展示；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。

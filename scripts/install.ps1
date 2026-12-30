@@ -136,7 +136,7 @@ if ((-not [int]::TryParse($RawPort, [ref]$PortNum)) -or ($PortNum -lt 1) -or ($P
 }
 $Port = "$PortNum"
 $MirrorBase = if ($env:CUE_MIRROR_BASE) { $env:CUE_MIRROR_BASE.TrimEnd("/") } else { "https://raw.githubusercontent.com/zhangjunmiao123/X_Cue/main" }
-$TargetVersion = "0.8.2"
+$TargetVersion = "0.8.3"
 $Url = "http://127.0.0.1:$Port"
 
 if ((-not $ForceUpdate) -and (Test-X_CueHealth $Url) -and (-not (Test-X_CueVersionCurrent $Url $TargetVersion))) {
