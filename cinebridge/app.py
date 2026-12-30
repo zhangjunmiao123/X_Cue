@@ -1789,7 +1789,9 @@ def create_app(
     @app.get("/api/mikan/page/{bangumi_id}")
     def mikan_page(bangumi_id: str):
         raw = engine.mikan.page_html(bangumi_id)
-        return HTMLResponse(render_mikan_embed(raw, bangumi_id))
+        response = HTMLResponse(render_mikan_embed(raw, bangumi_id))
+        response.headers["Cache-Control"] = "private, max-age=300"
+        return response
 
     @app.post("/api/mikan/settings")
     def mikan_settings(body: MikanSettingsBody):

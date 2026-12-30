@@ -164,7 +164,11 @@
         <button type="button" class="icon-close" data-action="close-mikan-preview" aria-label="关闭">×</button>
       </div>
       <div class="mikan-page-frame-wrap">
-        <iframe id="mikan-page-frame" class="mikan-page-frame" title="Mikan 番剧详情" loading="lazy" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads" referrerpolicy="no-referrer"></iframe>
+        <iframe id="mikan-page-frame" class="mikan-page-frame" title="Mikan 番剧详情" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads" referrerpolicy="no-referrer"></iframe>
+        <div class="mikan-page-loading" id="mikan-page-loading" role="status" aria-live="polite" hidden>
+          <span class="mikan-page-spinner" aria-hidden="true"></span>
+          <span>正在载入番剧资料…</span>
+        </div>
       </div>
     </dialog>
 

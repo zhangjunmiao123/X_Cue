@@ -26,6 +26,7 @@
   const mikanPageFrame = $("#mikan-page-frame");
   const mikanPageTitle = $("#mikan-page-title");
   const mikanPageOpen = $("#mikan-page-open");
+  const mikanPageLoading = $("#mikan-page-loading");
   const downloadDialog = $("#download-dialog");
   const downloadDialogBody = $("#download-dialog-body");
   const modePill = $("#mode-pill");
@@ -3479,6 +3480,7 @@
       mikanPageOpen.href = `https://mikanime.tv/Home/Bangumi/${encodeURIComponent(id)}`;
       mikanPageOpen.hidden = false;
     }
+    if (mikanPageLoading) mikanPageLoading.hidden = false;
     mikanPageFrame.src = `/api/mikan/page/${encodeURIComponent(id)}`;
     if (!mikanPageDialog.open) mikanPageDialog.showModal();
   }
@@ -3487,6 +3489,7 @@
     if (mikanPageDialog?.open) mikanPageDialog.close();
     if (mikanPageFrame) mikanPageFrame.src = "about:blank";
     if (mikanPageOpen) mikanPageOpen.hidden = true;
+    if (mikanPageLoading) mikanPageLoading.hidden = true;
   }
 
   async function loadMikanBrowse({ year = null, season = "", force = false } = {}) {
@@ -7594,6 +7597,13 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
   }
 
   let mikanPageDialogDownTarget = null;
+  if (mikanPageFrame) {
+    mikanPageFrame.addEventListener("load", () => {
+      const src = String(mikanPageFrame.getAttribute("src") || "");
+      if (!src.includes("/api/mikan/page/")) return;
+      if (mikanPageLoading) mikanPageLoading.hidden = true;
+    });
+  }
   if (mikanPageDialog) {
     mikanPageDialog.addEventListener("pointerdown", (e) => {
       mikanPageDialogDownTarget = e.target;
@@ -7611,6 +7621,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     mikanPageDialog.addEventListener("close", () => {
       if (mikanPageFrame) mikanPageFrame.src = "about:blank";
       if (mikanPageOpen) mikanPageOpen.hidden = true;
+      if (mikanPageLoading) mikanPageLoading.hidden = true;
     });
   }
 

@@ -33,6 +33,8 @@ SUBS_KEY = "mikan_subscriptions"
 AUTO_KEY = "mikan_auto_download"
 LAST_POLL_KEY = "mikan_last_poll"
 POLL_INTERVAL = 600
+PAGE_CACHE_TTL = 300
+PAGE_CACHE_MAX = 32
 SEASON_NAMES = ("冬", "春", "夏", "秋")
 SEASON_LABELS = {"冬": "冬季", "春": "春季", "夏": "夏季", "秋": "秋季"}
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -456,6 +458,14 @@ class MikanTracker:
         self._browse_lock = threading.RLock()
         self._browse_cache: dict[tuple[int, str], tuple[float, dict]] = {}
         self._subgroup_cache: dict[str, tuple[float, list[dict]]] = {}
+        self._page_cache: dict[str, tuple[float, str]] = {}
+
+    def _cache_page(self, bangumi_id: str, now_ts: float, raw: str) -> None:
+        with self._browse_lock:
+            self._page_cache[bangumi_id] = (now_ts, raw)
+            while len(self._page_cache) > PAGE_CACHE_MAX:
+                oldest = min(self._page_cache, key=lambda key: self._page_cache[key][0])
+                self._page_cache.pop(oldest, None)
 
     def _now(self) -> float:
         return float(self._clock())
@@ -595,7 +605,8 @@ class MikanTracker:
                 },
             )
             response.raise_for_status()
-            groups = parse_mikan_subgroups(response.text)
+            page_source = response.text
+            groups = parse_mikan_subgroups(page_source)
         except Exception:
             raise ValueError("Mikan 字幕组暂时无法读取，请稍后重试") from None
         finally:
@@ -605,6 +616,8 @@ class MikanTracker:
             raise ValueError("Mikan 未返回该番剧的字幕组")
         with self._browse_lock:
             self._subgroup_cache[value] = (now_ts, [dict(group) for group in groups])
+        if page_source:
+            self._cache_page(value, now_ts, page_source)
         return groups
 
     def page_html(self, bangumi_id) -> str:
@@ -612,6 +625,11 @@ class MikanTracker:
         if not value.isdigit() or not (1 <= len(value) <= 9):
             raise ValueError("Mikan 番剧 ID 格式不正确")
         value = str(int(value))
+        now_ts = self._now()
+        with self._browse_lock:
+            cached = self._page_cache.get(value)
+            if cached and now_ts - cached[0] < PAGE_CACHE_TTL:
+                return cached[1]
         client = self._client_factory()
         try:
             response = client.get(
@@ -622,12 +640,18 @@ class MikanTracker:
                 },
             )
             response.raise_for_status()
-            return response.text
+            raw = response.text
         except Exception:
+            with self._browse_lock:
+                stale = self._page_cache.get(value)
+            if stale:
+                return stale[1]
             raise ValueError("Mikan 番剧页面暂时无法读取，请稍后重试") from None
         finally:
             with contextlib.suppress(Exception):
                 client.close()
+        self._cache_page(value, now_ts, raw)
+        return raw
 
 
     def add_subscription(
@@ -955,6 +979,11 @@ def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
         poster_img = root.select_one(".bangumi-poster img[src]")
         if poster_img:
             poster_url = abs_url(poster_img.get("src"))
+    if poster_url:
+        parsed_poster = urlsplit(poster_url)
+        if parsed_poster.netloc.endswith("mikanime.tv") and parsed_poster.path.startswith("/images/"):
+            # Use the same-origin image cache instead of re-downloading from Mikan on every open.
+            poster_url = "/api/mikan/image" + parsed_poster.path
 
     info_rows: list[tuple[str, str, str]] = []
     for info in root.select(".bangumi-info"):
@@ -1066,14 +1095,6 @@ def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
                 actions.append(
                     f'<button type="button" class="mk-action mk-copy" data-magnet="{esc(row["magnet"])}">复制磁链</button>'
                 )
-            if row["torrent"]:
-                actions.append(
-                    f'<a class="mk-action" href="{esc(row["torrent"])}" target="_blank" rel="noopener noreferrer">种子</a>'
-                )
-            if row["play"]:
-                actions.append(
-                    f'<a class="mk-action" href="{esc(row["play"])}" target="_blank" rel="noopener noreferrer">播放页 ↗</a>'
-                )
             if row["page"]:
                 title_html = (
                     f'<a class="mk-episode-title" href="{esc(row["page"])}" target="_blank" '
@@ -1092,15 +1113,6 @@ def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
                 f'<div class="mk-episode-actions">{"".join(actions)}</div>'
                 "</article>"
             )
-        tools = []
-        if group["rss"]:
-            tools.append(
-                f'<a class="mk-tool" href="{esc(group["rss"])}" target="_blank" rel="noopener noreferrer">RSS ↗</a>'
-            )
-        if group["page"]:
-            tools.append(
-                f'<a class="mk-tool" href="{esc(group["page"])}" target="_blank" rel="noopener noreferrer">字幕组主页 ↗</a>'
-            )
         latest = max((row["updated"] for row in rows if row["updated"]), default="")
         group_meta = f'{len(rows)} 条' + (f' · 最新 {latest}' if latest else '')
         group_cards.append(
@@ -1109,7 +1121,6 @@ def render_mikan_embed(raw_html: str, bangumi_id: str) -> str:
             f'<span class="mk-group-meta">{esc(group_meta)}</span>'
             f'<span class="mk-caret" aria-hidden="true">›</span></summary>'
             f'<div class="mk-group-body">'
-            f'<div class="mk-group-tools">{"".join(tools)}</div>'
             f'<div class="mk-episodes">{"".join(episode_rows) if episode_rows else "<div class=mk-empty>暂无剧集条目</div>"}</div>'
             "</div></details>"
         )
@@ -1178,26 +1189,27 @@ button{font:inherit}
 .mk-synopsis p{margin:0;color:rgba(255,255,255,.7);font-size:13.5px;line-height:1.85;white-space:pre-line;overflow-wrap:anywhere}
 .mk-groups{display:grid;gap:10px}
 .mk-group{border:1px solid rgba(255,255,255,.075);border-radius:16px;background:rgba(0,0,0,.14);overflow:hidden}
-.mk-group summary{display:flex;align-items:center;gap:12px;padding:13px 16px;cursor:pointer;list-style:none;user-select:none;transition:background .16s ease}
+.mk-group summary{display:flex;align-items:center;gap:12px;padding:13px 16px;cursor:pointer;list-style:none;user-select:none;background:rgba(125,211,199,.045);transition:background .16s ease}
 .mk-group summary::-webkit-details-marker{display:none}
-.mk-group summary:hover{background:rgba(255,255,255,.045)}
+.mk-group summary:hover{background:rgba(125,211,199,.08)}
+.mk-group[open] summary{background:linear-gradient(90deg,rgba(125,211,199,.1),rgba(125,211,199,.03));border-bottom:1px solid rgba(125,211,199,.1)}
 .mk-group-name{font-size:14px;font-weight:600;color:#fffaf3}
 .mk-group-meta{margin-left:auto;font-size:11.5px;color:var(--muted)}
 .mk-caret{font-size:18px;line-height:1;color:rgba(255,255,255,.35);transition:transform .18s ease,color .18s ease}
 .mk-group[open] .mk-caret{transform:rotate(90deg);color:var(--gold)}
-.mk-group-body{padding:0 10px 10px}
+.mk-group-body{padding:2px 10px 10px;background:rgba(255,255,255,.015)}
 .mk-group-tools{display:flex;flex-wrap:wrap;gap:8px;padding:0 6px 9px}
 .mk-tool{font-size:11px;color:var(--muted);padding:4px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.07);transition:color .16s ease,border-color .16s ease}
 .mk-tool:hover{color:var(--gold);border-color:rgba(255,212,138,.25)}
 .mk-episodes{display:grid;gap:2px}
-.mk-episode{display:flex;align-items:center;gap:16px;padding:12px 10px;border-top:1px solid rgba(255,255,255,.055)}
+.mk-episode{display:grid;grid-template-columns:minmax(0,1fr) minmax(76px,auto);align-items:center;gap:16px;padding:12px 10px;border-top:1px solid rgba(255,255,255,.055)}
 .mk-episode:first-child{border-top:0}
 .mk-episode-main{min-width:0;flex:1 1 auto}
 .mk-episode-title{display:block;color:rgba(255,255,255,.86);font-size:12.5px;line-height:1.55;overflow-wrap:anywhere;transition:color .16s ease}
 a.mk-episode-title:hover{color:var(--gold)}
 .mk-episode-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:6px;font-size:10.5px;color:rgba(255,255,255,.36)}
 .mk-size{display:inline-flex;padding:2px 7px;border-radius:6px;background:rgba(125,211,199,.08);color:rgba(125,211,199,.85);font-variant-numeric:tabular-nums}
-.mk-episode-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:none}
+.mk-episode-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end;flex:none}
 .mk-action{appearance:none;padding:5px 9px;border:1px solid rgba(255,255,255,.075);border-radius:8px;background:rgba(255,255,255,.035);color:rgba(255,255,255,.55);font-size:10.5px;line-height:1.5;cursor:pointer;transition:color .16s ease,background .16s ease,border-color .16s ease}
 .mk-action:hover{color:#fff;background:rgba(255,255,255,.085);border-color:rgba(255,255,255,.15)}
 .mk-copy{color:rgba(255,212,138,.85);border-color:rgba(255,212,138,.16);background:rgba(255,212,138,.045)}
@@ -1205,7 +1217,7 @@ a.mk-episode-title:hover{color:var(--gold)}
 .mk-copy.is-done{color:var(--mint);border-color:rgba(125,211,199,.3);background:rgba(125,211,199,.08)}
 .mk-empty{padding:20px;text-align:center;color:var(--muted);font-size:12px}
 .mk-foot{margin-top:14px;text-align:center;color:rgba(255,255,255,.25);font-size:10.5px}
-@media (max-width:760px){.mk-shell{padding:14px 12px 24px}.mk-hero{grid-template-columns:96px minmax(0,1fr);gap:14px;padding:14px;border-radius:18px}.mk-hero h1{font-size:20px;margin:8px 0 12px}.mk-chip{padding:5px 9px;font-size:11px;gap:5px}.mk-panel{padding:16px;border-radius:18px}.mk-episode{flex-direction:column;align-items:stretch;gap:10px}.mk-episode-actions{justify-content:flex-start}.mk-group summary{padding:11px 12px;gap:8px}.mk-group-name{font-size:13px}.mk-group-meta{font-size:10.5px}}
+@media (max-width:760px){.mk-shell{padding:14px 12px 24px}.mk-hero{grid-template-columns:96px minmax(0,1fr);gap:14px;padding:14px;border-radius:18px}.mk-hero h1{font-size:20px;margin:8px 0 12px}.mk-chip{padding:5px 9px;font-size:11px;gap:5px}.mk-panel{padding:16px;border-radius:18px}.mk-episode{grid-template-columns:minmax(0,1fr);align-items:stretch;gap:10px}.mk-episode-actions{justify-content:flex-start}.mk-group summary{padding:11px 12px;gap:8px}.mk-group-name{font-size:13px}.mk-group-meta{font-size:10.5px}}
 @media (max-width:440px){.mk-hero{grid-template-columns:76px minmax(0,1fr)}.mk-kicker{font-size:9px;letter-spacing:.12em}.mk-links{gap:6px}.mk-section-head{flex-wrap:wrap}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 """

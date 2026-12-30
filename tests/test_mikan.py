@@ -619,7 +619,11 @@ def test_mikan_embed_redesigns_page_without_upstream_css_js_or_ads():
         </div>
         <div class="central-container">
           <p class="header2-desc">简介正文</p>
-          <div class="subgroup-text" id="123"><a href="/Home/PublishGroup/1">TestSub</a></div>
+          <div class="subgroup-text" id="123">
+            <a href="/Home/PublishGroup/1">TestSub</a>
+            <a class="mikan-rss" href="/RSS/Bangumi?bangumiId=4056">RSS</a>
+            <a class="subgroup-subscribe">订阅</a>
+          </div>
           <div class="episode-table"><table><tbody><tr>
             <td>01</td>
             <td><a class="magnet-link-wrap" href="/Home/Episode/ep1">Episode 1</a><a class="js-magnet" data-clipboard-text="magnet:?xt=urn:btih:abc">复制</a></td>
@@ -650,6 +654,45 @@ def test_mikan_embed_redesigns_page_without_upstream_css_js_or_ads():
     assert "tmall.com" not in rendered
     assert "SSWJ/ad.jpg" not in rendered
     assert "订阅设置" not in rendered
+    assert "体验新版" not in rendered
+    assert "/RSS/Bangumi" not in rendered
+    assert ">订阅<" not in rendered
+    assert "/Download/ep1.torrent" not in rendered
+    assert "https://keepshare.example/play" not in rendered
+    assert "复制磁链" in rendered
     assert "https://mikanime.tv/Home/Episode/ep1" in rendered
     assert 'target="_blank"' in rendered
-    assert "https://mikanime.tv/images/Bangumi/candy.jpg" in rendered
+    assert "/api/mikan/image/images/Bangumi/candy.jpg" in rendered
+
+
+def test_mikan_page_html_cache_and_stale_fallback(tmp_path):
+    state = {"now": 100.0, "calls": 0, "fail": False}
+
+    class Response:
+        text = "<html>cached bangumi page</html>"
+
+        def raise_for_status(self):
+            if state["fail"]:
+                raise RuntimeError("upstream offline")
+
+    class Client:
+        def get(self, url, **kwargs):
+            state["calls"] += 1
+            return Response()
+
+        def close(self):
+            return None
+
+    tracker = MikanTracker(
+        Store(tmp_path),
+        lambda *args, **kwargs: {"id": "task-1"},
+        client_factory=Client,
+        clock=lambda: state["now"],
+    )
+    assert tracker.page_html("4056") == "<html>cached bangumi page</html>"
+    assert tracker.page_html("4056") == "<html>cached bangumi page</html>"
+    assert state["calls"] == 1
+    state["now"] += 301
+    state["fail"] = True
+    assert tracker.page_html("4056") == "<html>cached bangumi page</html>"
+    assert state["calls"] == 2
