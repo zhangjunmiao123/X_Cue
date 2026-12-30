@@ -642,3 +642,51 @@ def test_tmdb_locale_falls_back_to_traditional_chinese_when_simplified_is_incomp
     localized = localizer.apply([_simkl_item()])[0]
     assert localized["title"] == "沙丘：第三部"
     assert localized["overview"] == "保羅踏上第三部旅程。"
+
+
+def test_localizer_parallel_batch_completes_large_queue(tmp_path):
+    clock = Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        query = request.url.params["query"]
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "id": 1000 + int(query.rsplit(" ", 1)[-1]),
+                        "title": f"中文 {query}",
+                        "original_title": query,
+                        "overview": f"{query} 的中文简介。",
+                        "release_date": "2026-01-01",
+                        "vote_average": 7.8,
+                        "vote_count": 100,
+                    }
+                ]
+            },
+        )
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        clock=clock,
+        request_interval=0.0,
+        tmdb_token="eyJtest.token.value",
+    )
+    items = []
+    for index in range(25):
+        item = _simkl_item()
+        item.update(
+            {
+                "id": index,
+                "title": f"Batch Show {index}",
+                "original_title": f"Batch Show {index}",
+                "english_title": f"Batch Show {index}",
+                "search_titles": [f"Batch Show {index}"],
+            }
+        )
+        items.append(item)
+    assert localizer.enrich_many(items) == 25
+    localized = localizer.apply(items)
+    assert all("中文" in item["title"] for item in localized)
+    assert all("中文简介" in item["overview"] for item in localized)

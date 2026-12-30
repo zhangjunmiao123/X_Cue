@@ -4183,6 +4183,15 @@
     }
   }
 
+  function openSettingsDialogFromOverlay(options = {}) {
+    if (state.drawerMode || !drawerBackdrop.hidden) {
+      closeDrawer();
+      setTimeout(() => openSettingsDialog(options), 350);
+      return;
+    }
+    openSettingsDialog(options);
+  }
+
   function closeDialog({ fromPopstate = false } = {}) {
     if (!dialogEl.open || state.dialogClosing) return;
     state.dialogClosing = true;
@@ -5494,9 +5503,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       } else if (action === "open-mikan") {
         openMikanDrawer();
       } else if (action === "open-settings-douban") {
-        openSettingsDialog({ focusDouban: true });
+        openSettingsDialogFromOverlay({ focusDouban: true });
       } else if (action === "open-settings-advanced") {
-        openSettingsDialog({ openAdvanced: true });
+        openSettingsDialogFromOverlay({ openAdvanced: true });
       } else if (action === "close-dialog") {
         closeDialog();
       } else if (action === "close-drawer") {

@@ -463,6 +463,7 @@ def test_frontend_contains_featured_and_mikan_surfaces():
         "topbar-main-tabs",
         "featured-genre-select",
         "switchFeaturedCategory",
+        "openSettingsDialogFromOverlay",
         "confirm-mikan-follow-only",
         "/api/mikan/bangumi/",
         "mikan-subgroup-select",

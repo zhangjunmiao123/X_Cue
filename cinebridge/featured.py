@@ -1218,6 +1218,7 @@ class FeaturedLocalizer:
     SUCCESS_TTL = 30 * 86400
     FAILURE_TTL = 7 * 86400
     REQUEST_INTERVAL = 0.5
+    ENRICH_WORKERS = 4
     DOUBAN_EMPTY_LIMIT = 6
     DOUBAN_BACKOFF = 30 * 60
 
@@ -1522,6 +1523,8 @@ class FeaturedLocalizer:
         if not pending:
             return 0
         owned = client is None
+        if owned and len(pending) >= 20:
+            return self._enrich_many_parallel(pending)
         if owned:
             client = self._client_factory()
         processed = 0
@@ -1544,6 +1547,49 @@ class FeaturedLocalizer:
                     time.sleep(self._request_interval)
         finally:
             if owned:
+                with contextlib.suppress(Exception):
+                    client.close()
+        return processed
+
+    def _enrich_many_parallel(self, pending) -> int:
+        thread_local = threading.local()
+        clients = []
+        clients_lock = threading.Lock()
+
+        def worker_client():
+            current = getattr(thread_local, "client", None)
+            if current is None:
+                current = self._client_factory()
+                thread_local.client = current
+                with clients_lock:
+                    clients.append(current)
+            return current
+
+        def process(pair) -> int:
+            key, item = pair
+            now_ts = self._clock().timestamp()
+            with self._lock:
+                if self._entry_fresh(self._entries.get(key), now_ts):
+                    return 0
+            try:
+                entry = self._fetch_metadata(worker_client(), item)
+            except Exception as exc:  # noqa: BLE001 - one bad page must not stop the queue
+                entry = {"ok": False, "error": type(exc).__name__}
+            entry["fetched_at"] = int(self._clock().timestamp())
+            with self._lock:
+                self._entries[key] = entry
+                self._save_cache()
+            if self._request_interval:
+                time.sleep(min(self._request_interval, 0.15))
+            return 1
+
+        processed = 0
+        try:
+            with ThreadPoolExecutor(max_workers=min(self.ENRICH_WORKERS, len(pending))) as pool:
+                for count in pool.map(process, pending):
+                    processed += count
+        finally:
+            for client in clients:
                 with contextlib.suppress(Exception):
                     client.close()
         return processed
