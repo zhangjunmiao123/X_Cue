@@ -3876,8 +3876,27 @@ dialog > #toast {
 
 .mikan-page-open {
   flex: none;
+  min-width: 132px;
   text-decoration: none;
   color: rgba(255, 255, 255, 0.72);
+}
+
+.mikan-page-follow {
+  flex: none;
+  min-width: 132px;
+  color: #ffd48a;
+  border-color: rgba(255, 212, 138, 0.22);
+  background: rgba(255, 212, 138, 0.10);
+}
+
+.mikan-page-follow:hover {
+  color: #ffe3b0;
+  border-color: rgba(255, 212, 138, 0.34);
+  background: rgba(255, 212, 138, 0.18);
+}
+
+.mikan-page-follow[hidden] {
+  display: none;
 }
 
 .mikan-page-frame-wrap {

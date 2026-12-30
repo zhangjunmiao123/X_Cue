@@ -26,6 +26,7 @@
   const mikanPageFrame = $("#mikan-page-frame");
   const mikanPageTitle = $("#mikan-page-title");
   const mikanPageOpen = $("#mikan-page-open");
+  const mikanPageFollow = $("#mikan-page-follow");
   const mikanPageLoading = $("#mikan-page-loading");
   const downloadDialog = $("#download-dialog");
   const downloadDialogBody = $("#download-dialog-body");
@@ -3429,6 +3430,14 @@
     );
   }
 
+  function syncMikanPageFollowButton() {
+    if (!mikanPageFollow) return;
+    const id = String(mikanPageFollow.dataset.bangumi || "");
+    const followed = Boolean(id) && mikanFollowed(id);
+    mikanPageFollow.disabled = followed;
+    mikanPageFollow.textContent = followed ? "已追番" : "追番";
+  }
+
   function mikanSelectedDay(data = state.mikanBrowse) {
     const days = data?.days || {};
     if (state.mikanDay && Object.prototype.hasOwnProperty.call(days, state.mikanDay)) {
@@ -3551,6 +3560,12 @@
       mikanPageOpen.href = `https://mikanime.tv/Home/Bangumi/${encodeURIComponent(id)}`;
       mikanPageOpen.hidden = false;
     }
+    if (mikanPageFollow) {
+      mikanPageFollow.dataset.bangumi = id;
+      mikanPageFollow.dataset.title = String(title || "Mikan 番剧");
+      mikanPageFollow.hidden = false;
+      syncMikanPageFollowButton();
+    }
     if (mikanPageLoading) mikanPageLoading.hidden = false;
     const pageVersion = encodeURIComponent(String(state.data?.version || ""));
     mikanPageFrame.src = `/api/mikan/page/${encodeURIComponent(id)}${pageVersion ? `?v=${pageVersion}` : ""}`;
@@ -3561,6 +3576,7 @@
     if (mikanPageDialog?.open) mikanPageDialog.close();
     if (mikanPageFrame) mikanPageFrame.src = "about:blank";
     if (mikanPageOpen) mikanPageOpen.hidden = true;
+    if (mikanPageFollow) mikanPageFollow.hidden = true;
     if (mikanPageLoading) mikanPageLoading.hidden = true;
   }
 
@@ -6331,6 +6347,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         ctx.subgroupId,
         ctx.subgroupName,
       );
+      syncMikanPageFollowButton();
     } else {
       const btn = ctx.btn;
       const oldText = btn?.textContent || "";
@@ -6654,6 +6671,14 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         openMikanPreview(btn.dataset.bangumi || "", btn.dataset.title || "");
       } else if (action === "close-mikan-preview") {
         closeMikanPreview();
+      } else if (action === "mikan-page-follow") {
+        if (btn.disabled) return;
+        await openDownloadConfirm({
+          kind: "mikan",
+          bangumiId: btn.dataset.bangumi || "",
+          subjectTitle: btn.dataset.title || "",
+          requestedTarget: "anime",
+        });
       } else if (action === "mikan-follow") {
         if (btn.disabled) return;
         await openDownloadConfirm({
@@ -7760,6 +7785,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     mikanPageDialog.addEventListener("close", () => {
       if (mikanPageFrame) mikanPageFrame.src = "about:blank";
       if (mikanPageOpen) mikanPageOpen.hidden = true;
+      if (mikanPageFollow) mikanPageFollow.hidden = true;
       if (mikanPageLoading) mikanPageLoading.hidden = true;
     });
   }
