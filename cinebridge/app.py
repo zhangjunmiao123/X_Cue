@@ -453,6 +453,10 @@ class Task(Model):
     target: Literal["", "movie", "tv", "anime"] = ""
 
 
+class TmdbTokenBody(Model):
+    token: str = Field(default="", max_length=4096)
+
+
 class RetryOptions(Model):
     confirm_not_submitted: bool = False
 
@@ -1576,11 +1580,37 @@ def create_app(
             "tasks": store.tasks(),
             "worker": {"enabled": worker, "last_tick": engine.last_tick, "message": engine.worker_error},
             "mikan": engine.mikan.public_state(),
+            "tmdb": engine.featured.localizer.public_config(),
         }
 
     @app.get("/api/cue/featured")
     def cue_featured(force: bool = False):
         return engine.featured.get_payload(force=force)
+
+    @app.post("/api/cue/tmdb-token")
+    def set_cue_tmdb_token(body: TmdbTokenBody):
+        _guard_demo()
+        result = engine.featured.localizer.set_local_tmdb_token(body.token)
+        localization = None
+        if engine.featured.auto_enrich:
+            with contextlib.suppress(Exception):
+                localization = engine.featured.get_payload().get("localization")
+        tmdb = engine.featured.localizer.public_config()
+        if result.get("warning"):
+            message = result["warning"]
+        elif not str(body.token or "").strip():
+            message = "已清除本地 TMDB 令牌" + ("，已恢复环境变量配置" if tmdb.get("source") == "env" else "")
+        elif result.get("changed"):
+            message = "TMDB 令牌已保存并生效"
+        else:
+            message = "TMDB 令牌已保存"
+        return {
+            "ok": True,
+            "message": message,
+            "tmdb": tmdb,
+            "localization": localization,
+            "cleared_entries": result.get("cleared", 0),
+        }
 
     @app.post("/api/mikan/subscriptions")
     def mikan_add_subscription(body: MikanSubscriptionBody):

@@ -4049,6 +4049,7 @@
       doubanInput: $("#settings-douban-input", dialogContent)?.value,
       doubanEnabled: $("#settings-douban-enabled", dialogContent)?.checked,
       remotePassword: $("#remote-access-password", dialogContent)?.value,
+      tmdbToken: $("#settings-tmdb-token", dialogContent)?.value,
       srcKind: $("#src-kind", dialogContent)?.value,
       srcName: $("#src-name", dialogContent)?.value,
       srcUrl: $("#src-url", dialogContent)?.value,
@@ -4074,6 +4075,7 @@
     const pairs = [
       ["#settings-douban-input", snap.doubanInput],
       ["#remote-access-password", snap.remotePassword],
+      ["#settings-tmdb-token", snap.tmdbToken],
       ["#src-kind", snap.srcKind],
       ["#src-name", snap.srcName],
       ["#src-url", snap.srcUrl],
@@ -4166,9 +4168,49 @@ cd X_Cue
 docker compose -f docker-compose.fnos.yml up -d --build`;
 
 
+  async function applyTmdbToken(token, btn) {
+    const oldText = btn?.textContent || "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = token ? "保存中…" : "清除中…";
+    }
+    try {
+      const result = await api("/api/cue/tmdb-token", {
+        method: "POST",
+        body: { token },
+      });
+      const input = $("#settings-tmdb-token");
+      if (input) input.value = "";
+      await loadState({ silent: true });
+      await loadFeatured();
+      refreshLiveSurfaces();
+      if (dialogEl.open && !state.dialogClosing) {
+        renderSettingsDialog({
+          preserveDrafts: true,
+          openAdvanced: Boolean($(".advanced-drawer", dialogContent)?.open),
+        });
+      }
+      showToast(result?.message || (token ? "TMDB 令牌已保存" : "已清除本地 TMDB 令牌"));
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "保存 TMDB 令牌失败"));
+    } finally {
+      if (btn?.isConnected) {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+  }
+
   function renderSettingsDialog({ openAdvanced = false, preserveDrafts = false } = {}) {
     const d = state.data;
     if (!d) return;
+    const tmdb = d.tmdb || {};
+    const tmdbSourceLabel =
+      tmdb.source === "local"
+        ? "本地令牌已生效"
+        : tmdb.source === "env"
+          ? "环境变量已生效"
+          : "未配置";
     const draftSnap = preserveDrafts ? snapshotSettingsFormDrafts() : null;
     if (d.demo_mode) {
       dialogContent.innerHTML = `
@@ -4414,6 +4456,36 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           ${modeSection}
         </section>
 
+        <section class="setting-group">
+          <div class="setting-head">
+            <h3 class="setting-title">3. TMDB 中文资料</h3>
+            <span class="badge ${tmdb.configured ? "blue" : ""}">${esc(tmdbSourceLabel)}</span>
+          </div>
+          <p class="step-desc" style="margin-top:0;">填入 TMDB 的 <strong>API Read Access Token（v4）</strong>或 <strong>API Key（v3）</strong>。保存后立即生效并由后台补全中文标题与简介；留空不会修改当前配置。本地令牌优先于环境变量，清除本地令牌后自动回退到环境变量。</p>
+          <form id="settings-tmdb-form" class="stack">
+            <div class="input-row">
+              <input
+                id="settings-tmdb-token"
+                class="input"
+                type="password"
+                maxlength="4096"
+                autocomplete="new-password"
+                placeholder="${tmdb.has_local ? "已保存本地令牌，输入新令牌可替换" : "粘贴 TMDB 令牌（v4 Read Access Token 或 v3 API Key）"}"
+                aria-label="TMDB 令牌"
+              />
+              <button type="submit" class="primary btn-sm">保存并应用</button>
+            </div>
+            <div class="btn-row">
+              ${
+                tmdb.has_local
+                  ? `<button type="button" class="ghost btn-sm" data-action="clear-tmdb-token">清除本地令牌${tmdb.env_available ? "（回退环境变量）" : ""}</button>`
+                  : ""
+              }
+              <span class="help">${tmdb.configured ? `当前：${esc(tmdbSourceLabel)}` : "未配置 TMDB；榜单和追番仍可使用，但中文资料覆盖有限"}。令牌只保存在本机加密数据中，不会回显。</span>
+            </div>
+          </form>
+        </section>
+
         ${
           d.shortcut_available
             ? (() => {
@@ -4429,7 +4501,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
                 return `
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">3. iPhone 侧键识屏入库（Action Button / 轻点背面）</h3>
+            <h3 class="setting-title">4. iPhone 侧键识屏入库（Action Button / 轻点背面）</h3>
           </div>
           <p class="step-desc" style="margin-top:0;">在同一个 Wi-Fi 下安装快捷指令并粘贴下方接口地址（<strong>切勿填 <code>127.0.0.1</code> 或 <code>localhost</code></strong>）；刷到电影画面按一下侧键即可自动识屏入库。</p>
           ${lanRowHtml}
@@ -4444,7 +4516,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
 
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">${d.shortcut_available ? "4" : "3"}. 外网访问保护</h3>
+            <h3 class="setting-title">${d.shortcut_available ? "5" : "4"}. 外网访问保护</h3>
             <span class="badge ${d.remote_password_enabled ? "blue" : ""}">${
               d.remote_password_enabled ? "局域网免密 · 外网凭密码访问" : "局域网免密 · 外网已自动拦截"
             }</span>
@@ -5248,6 +5320,13 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         }
       } else if (action === "confirm-download") {
         await confirmDownloadDialog();
+      } else if (action === "clear-tmdb-token") {
+        if (btn.disabled) return;
+        const confirmed = window.confirm(
+          "清除保存在 X_Cue 中的 TMDB 令牌？环境变量中的令牌（如果有）会重新生效，已缓存的中文资料不会删除。",
+        );
+        if (!confirmed) return;
+        await applyTmdbToken("", btn);
       } else if (action === "mikan-day") {
         state.mikanDay = String(btn.dataset.day || "0");
         renderHomeView({ animate: false, choreo: "done" });
@@ -5913,6 +5992,16 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           submitBtn.textContent = "添加追番";
         }
       }
+    } else if (form.id === "settings-tmdb-form") {
+      e.preventDefault();
+      const input = $("#settings-tmdb-token");
+      const token = (input?.value || "").trim();
+      if (!token) {
+        showToast("请输入 TMDB 令牌");
+        input?.focus();
+        return;
+      }
+      await applyTmdbToken(token, form.querySelector('[type="submit"]'));
     } else if (form.id === "settings-douban-form") {
       e.preventDefault();
       const input = ($("#settings-douban-input")?.value || "").trim();

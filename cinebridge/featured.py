@@ -33,6 +33,7 @@ DOUBAN_MOBILE_URL = "https://m.douban.com/movie/subject/{subject_id}/"
 MIKAN_SEARCH_URL = "https://mikanime.tv/Home/Search"
 TMDB_API_BASE = "https://api.tmdb.org"
 TMDB_TOKEN_ENVS = ("X_CUE_TMDB_TOKEN", "TMDB_READ_ACCESS_TOKEN")
+TMDB_TOKEN_SETTING = "tmdb_read_access_token_encrypted"
 DESKTOP_BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -1209,15 +1210,14 @@ class FeaturedLocalizer:
         self._client_factory = client_factory or self._new_client
         self._clock = clock or _now_shanghai
         self._request_interval = self.REQUEST_INTERVAL if request_interval is None else max(0.0, request_interval)
-        token = tmdb_token
-        if token is None:
-            token = ""
-            for name in TMDB_TOKEN_ENVS:
-                value = os.environ.get(name, "").strip()
-                if value:
-                    token = value
-                    break
-        self._tmdb_token = str(token or "").strip()
+        self._tmdb_token = ""
+        self._tmdb_token_source = "none"
+        if tmdb_token is not None:
+            value = str(tmdb_token or "").strip()
+            self._tmdb_token = value
+            self._tmdb_token_source = "explicit" if value else "none"
+        else:
+            self._tmdb_token, self._tmdb_token_source = self._resolve_tmdb_token()
         self._lock = threading.RLock()
         self._entries = self._load_cache()
         self._douban_backoff_until = 0.0
@@ -1226,6 +1226,76 @@ class FeaturedLocalizer:
         self._bg_running = False
         self._bg_rerun = False
         self._bg_items: dict[str, dict] = {}
+
+    def _local_tmdb_token(self) -> str:
+        try:
+            return str(self.store.get_secret_setting(TMDB_TOKEN_SETTING, "") or "").strip()
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _env_tmdb_token() -> str:
+        for name in TMDB_TOKEN_ENVS:
+            value = os.environ.get(name, "").strip()
+            if value:
+                return value
+        return ""
+
+    def _resolve_tmdb_token(self) -> tuple[str, str]:
+        local = self._local_tmdb_token()
+        if local:
+            return local, "local"
+        env = self._env_tmdb_token()
+        if env:
+            return env, "env"
+        return "", "none"
+
+    def public_config(self) -> dict:
+        with self._lock:
+            return {
+                "configured": bool(self._tmdb_token),
+                "source": self._tmdb_token_source,
+                "has_local": bool(self._local_tmdb_token()),
+                "env_available": bool(self._env_tmdb_token()),
+            }
+
+    def set_local_tmdb_token(self, token: str) -> dict:
+        value = str(token or "").strip()
+        if value and (
+            len(value) < 10
+            or len(value) > 4096
+            or any(ch.isspace() or ord(ch) < 32 for ch in value)
+        ):
+            raise ValueError("TMDB 令牌格式不正确，请粘贴完整的 v4 Read Access Token 或 v3 API Key")
+        probe = ""
+        warning = ""
+        if value:
+            probe = self._probe_tmdb_token(value)
+            if probe == "invalid":
+                raise ValueError("TMDB 令牌无效或已失效，未保存")
+            if probe == "unreachable":
+                warning = "已保存，但暂时无法连接 TMDB 验证；稍后会自动重试"
+        self.store.set_secret_setting(TMDB_TOKEN_SETTING, value)
+        resolved, source = self._resolve_tmdb_token()
+        with self._lock:
+            changed = resolved != self._tmdb_token
+            self._tmdb_token = resolved
+            self._tmdb_token_source = source
+            cleared = 0
+            # 用户主动保存令牌时，重新尝试此前没有 TMDB 匹配的条目。
+            if resolved and (value or changed):
+                stale = [key for key, entry in self._entries.items() if not entry.get("tmdb_id")]
+                for key in stale:
+                    self._entries.pop(key, None)
+                cleared = len(stale)
+                if cleared:
+                    self._save_cache()
+        return {
+            "changed": changed,
+            "cleared": cleared,
+            "warning": warning,
+            "verified": (not value) or probe == "valid",
+        }
 
     def _new_client(self):
         return httpx.Client(
@@ -1357,6 +1427,7 @@ class FeaturedLocalizer:
             "pending": pending,
             "running": running,
             "tmdb_configured": bool(self._tmdb_token),
+            "token_source": self._tmdb_token_source,
         }
 
     def start_background(self, items) -> bool:
@@ -1443,16 +1514,33 @@ class FeaturedLocalizer:
         return processed
 
     def _tmdb_get(self, client, path: str, params: dict | None = None) -> dict:
+        return self._tmdb_request(client, self._tmdb_token, path, params)
+
+    @staticmethod
+    def _tmdb_request(client, token: str, path: str, params: dict | None = None) -> dict:
         query = dict(params or {})
         headers = {"Accept": "application/json"}
-        if "." in self._tmdb_token:
-            headers["Authorization"] = f"Bearer {self._tmdb_token}"
+        if "." in token:
+            headers["Authorization"] = f"Bearer {token}"
         else:
-            query["api_key"] = self._tmdb_token
+            query["api_key"] = token
         response = client.get(TMDB_API_BASE + path, params=query, headers=headers)
         response.raise_for_status()
         payload = response.json()
         return payload if isinstance(payload, dict) else {}
+
+    def _probe_tmdb_token(self, token: str) -> str:
+        client = self._client_factory()
+        try:
+            self._tmdb_request(client, token, "/3/configuration")
+            return "valid"
+        except httpx.HTTPStatusError as exc:
+            return "invalid" if exc.response.status_code in (401, 403) else "unreachable"
+        except Exception:
+            return "unreachable"
+        finally:
+            with contextlib.suppress(Exception):
+                client.close()
 
     def _tmdb_lookup(self, client, item: dict) -> dict:
         if not self._tmdb_token:

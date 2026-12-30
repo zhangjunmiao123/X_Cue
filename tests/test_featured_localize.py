@@ -5,11 +5,15 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
+from fastapi.testclient import TestClient
 
+from cinebridge.app import create_app
 from cinebridge.core import Store
 from cinebridge.featured import (
     FeaturedHub,
     FeaturedLocalizer,
+    TMDB_TOKEN_SETTING,
     _media_item,
     _minutes_value,
     _season_number,
@@ -472,3 +476,129 @@ def test_featured_overview_keeps_more_than_240_characters():
     assert len(item["overview"]) > 240
     assert item["studio"] == "Studio A"
     assert item["episode"] == 0
+
+
+def test_tmdb_token_setting_is_encrypted_and_local_token_wins(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMDB_READ_ACCESS_TOKEN", "env-token")
+    store = Store(tmp_path)
+    localizer = FeaturedLocalizer(
+        store,
+        clock=Clock(datetime(2026, 12, 30, 10, 0, tzinfo=SH)),
+        tmdb_token=None,
+    )
+    assert localizer._tmdb_token == "env-token"
+    assert localizer.public_config()["source"] == "env"
+    monkeypatch.setattr(localizer, "_probe_tmdb_token", lambda token: "valid")
+
+    token = "eyJlocal.token.value"
+    result = localizer.set_local_tmdb_token(token)
+    assert result["changed"] is True
+    assert result["verified"] is True
+    assert localizer._tmdb_token == token
+    assert localizer.public_config() == {
+        "configured": True,
+        "source": "local",
+        "has_local": True,
+        "env_available": True,
+    }
+    raw = store.get_setting(TMDB_TOKEN_SETTING, "")
+    assert raw and token not in raw
+    assert store.get_secret_setting(TMDB_TOKEN_SETTING) == token
+
+    cleared = localizer.set_local_tmdb_token("")
+    assert cleared["changed"] is True
+    assert localizer._tmdb_token == "env-token"
+    assert localizer.public_config()["source"] == "env"
+    assert localizer.public_config()["has_local"] is False
+    assert store.get_secret_setting(TMDB_TOKEN_SETTING) == ""
+
+
+def test_tmdb_token_probe_supports_v4_bearer_and_v3_api_key(tmp_path):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"images": {}})
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        tmdb_token="",
+        request_interval=0.0,
+    )
+    assert localizer._probe_tmdb_token("eyJv4.token.value") == "valid"
+    assert seen[-1].url.path == "/3/configuration"
+    assert seen[-1].headers["authorization"] == "Bearer eyJv4.token.value"
+    assert "api_key" not in seen[-1].url.params
+
+    v3_key = "a" * 32
+    assert localizer._probe_tmdb_token(v3_key) == "valid"
+    assert seen[-1].url.params["api_key"] == v3_key
+    assert "authorization" not in seen[-1].headers
+
+
+def test_tmdb_token_api_stores_secret_without_echo_and_clears_to_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMDB_READ_ACCESS_TOKEN", "env-token")
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    localizer = app.state.engine.featured.localizer
+    monkeypatch.setattr(localizer, "_probe_tmdb_token", lambda token: "valid")
+    monkeypatch.setattr(
+        app.state.engine.featured,
+        "get_payload",
+        lambda force=False: {"localization": localizer.status([])},
+    )
+    client = TestClient(app)
+
+    bad = client.post("/api/cue/tmdb-token", json={"token": "short"})
+    assert bad.status_code == 400
+    assert localizer.public_config()["source"] == "env"
+
+    token = "eyJlocal.token.value"
+    saved = client.post("/api/cue/tmdb-token", json={"token": token})
+    assert saved.status_code == 200
+    assert saved.json()["ok"] is True
+    assert token not in saved.text
+    assert saved.json()["tmdb"]["source"] == "local"
+    assert localizer._tmdb_token == token
+    assert token not in app.state.store.get_setting(TMDB_TOKEN_SETTING, "")
+
+    state = client.get("/api/cue/state")
+    assert state.status_code == 200
+    assert token not in state.text
+    assert state.json()["tmdb"]["source"] == "local"
+    assert state.json()["tmdb"]["has_local"] is True
+
+    cleared = client.post("/api/cue/tmdb-token", json={"token": ""})
+    assert cleared.status_code == 200
+    assert cleared.json()["tmdb"]["source"] == "env"
+    assert localizer._tmdb_token == "env-token"
+
+
+def test_tmdb_token_probe_rejects_invalid_and_falls_back_offline(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"status_message": "Invalid API key"})
+
+    localizer = FeaturedLocalizer(
+        Store(tmp_path),
+        client_factory=lambda: _client(handler),
+        tmdb_token="",
+        request_interval=0.0,
+    )
+    with pytest.raises(ValueError, match="无效"):
+        localizer.set_local_tmdb_token("eyJinvalid.token.value")
+    assert localizer.public_config()["configured"] is False
+    assert localizer.public_config()["has_local"] is False
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    offline_localizer = FeaturedLocalizer(
+        Store(tmp_path / "offline"),
+        client_factory=lambda: _client(offline),
+        tmdb_token="",
+        request_interval=0.0,
+    )
+    saved = offline_localizer.set_local_tmdb_token("eyJoffline.token.value")
+    assert saved["verified"] is False
+    assert "暂时无法连接 TMDB" in saved["warning"]
+    assert offline_localizer.public_config()["source"] == "local"

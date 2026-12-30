@@ -550,6 +550,20 @@ class Store:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (key, str(value)))
 
+    def get_secret_setting(self, key, default=""):
+        raw = self.get_setting(key, "")
+        if not raw:
+            return default
+        try:
+            return self.cipher.decrypt(raw.encode()).decode()
+        except (InvalidToken, ValueError, TypeError, UnicodeDecodeError):
+            return default
+
+    def set_secret_setting(self, key, value):
+        value = str(value or "")
+        encrypted = self.cipher.encrypt(value.encode()).decode() if value else ""
+        self.set_setting(key, encrypted)
+
     def all_settings(self):
         with self.db() as db:
             return {r[0]: r[1] for r in db.execute("SELECT key,value FROM settings")}
