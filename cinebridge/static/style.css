@@ -2544,7 +2544,7 @@ dialog > #toast {
 
 .featured-facts {
   width: 100%;
-  margin: 0;
+  margin: -8px 0 0;
   padding: 0 12px;
   display: flex;
   flex-direction: column;
@@ -2601,13 +2601,14 @@ dialog > #toast {
 .featured-facts-divider {
   flex: none;
   width: min(620px, 78%);
-  height: 1px;
-  margin: 5px 0 3px;
+  height: 2px;
+  margin: 14px 0 4px;
+  border-radius: 999px;
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(255, 255, 255, 0.16) 18%,
-    rgba(255, 255, 255, 0.16) 82%,
+    rgba(255, 255, 255, 0.18) 18%,
+    rgba(255, 255, 255, 0.18) 82%,
     transparent
   );
 }
