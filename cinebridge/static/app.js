@@ -204,6 +204,7 @@
     featuredGroup: "",
     featuredCategory: "",
     featuredLoading: null,
+    featuredDetailSeq: 0,
     mikanBrowse: null,
     mikanBrowseLoading: false,
     mikanBrowseError: "",
@@ -1570,6 +1571,7 @@
         sourceSiteUrl: raw.site_url || "",
         sourceMaterialLabel: raw.source_material_label || "",
         source: raw.source || category.source || "",
+        format: raw.format || (category.group === "movie" ? "movie" : category.group === "tv" ? "tv" : ""),
         banner: raw.banner || "",
         isSchedule,
         anticipated: category.id === "movie_anticipated",
@@ -1726,10 +1728,45 @@
     featuredDialogBody.innerHTML = featuredDetailHtml(item);
     if (!featuredDialog.open) featuredDialog.showModal();
     featuredDialogBody.scrollTop = 0;
+    const seq = ++state.featuredDetailSeq;
+    if (state.data?.tmdb?.configured && (item.source === "simkl" || item.source === "anilist")) {
+      enrichFeaturedDetail(item, seq).catch(() => {});
+    }
   }
 
   function closeFeaturedDetail() {
+    state.featuredDetailSeq += 1;
     if (featuredDialog?.open) featuredDialog.close();
+  }
+
+  async function enrichFeaturedDetail(item, seq) {
+    const payload = await api("/api/cue/featured/detail", {
+      method: "POST",
+      body: {
+        title: item.title || "",
+        original_title: item.originalTitle || "",
+        english_title: item.originalTitle || "",
+        native_title: "",
+        year: item.year || null,
+        source: item.source || "",
+        format: item.format || "",
+        search_titles: [item.title, item.originalTitle, item.searchQuery].filter(Boolean),
+      },
+    });
+    if (!payload || typeof payload !== "object" || !Object.keys(payload).length) return;
+    if (seq !== state.featuredDetailSeq || !featuredDialog?.open) return;
+    if (payload.year && !item.year) item.year = payload.year;
+    if (payload.tmdb_rating) item.tmdbRating = payload.tmdb_rating;
+    if (payload.tmdb_votes) item.tmdbVotes = payload.tmdb_votes;
+    if (Array.isArray(payload.directors) && payload.directors.length) item.directors = payload.directors;
+    if (Array.isArray(payload.actors) && payload.actors.length) item.actors = payload.actors;
+    if (Array.isArray(payload.genres) && payload.genres.length) item.genreLabels = payload.genres;
+    if (payload.region && !item.country) item.country = payload.region;
+    if (payload.duration_minutes && !item.durationMinutes) item.durationMinutes = payload.duration_minutes;
+    if (payload.episodes_total && !item.episodesTotal) item.episodesTotal = payload.episodes_total;
+    if (payload.overview && !item.overview) item.overview = payload.overview;
+    if (payload.tmdb_url) item.tmdbUrl = payload.tmdb_url;
+    featuredDialogBody.innerHTML = featuredDetailHtml(item);
   }
 
   function renderPlaylistDialog() {

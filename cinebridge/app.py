@@ -479,6 +479,17 @@ class PlaylistMonitorBody(Model):
     auto_download: bool | None = None
 
 
+class FeaturedDetailBody(Model):
+    title: str = Field(min_length=1, max_length=200)
+    original_title: str = Field(default="", max_length=200)
+    english_title: str = Field(default="", max_length=200)
+    native_title: str = Field(default="", max_length=200)
+    year: int | None = Field(default=None, ge=1880, le=2200)
+    source: str = Field(default="", max_length=40)
+    format: str = Field(default="", max_length=40)
+    search_titles: list[str] = Field(default_factory=list, max_length=10)
+
+
 class RetryOptions(Model):
     confirm_not_submitted: bool = False
 
@@ -1688,6 +1699,12 @@ def create_app(
         if not force and request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers=headers)
         return Response(content=body, media_type="application/json; charset=utf-8", headers=headers)
+
+    @app.post("/api/cue/featured/detail")
+    def cue_featured_detail(body: FeaturedDetailBody):
+        item = body.model_dump()
+        item["search_titles"] = [str(value)[:200] for value in (body.search_titles or []) if str(value).strip()]
+        return engine.featured.localizer.detail_metadata(item)
 
     @app.post("/api/cue/tmdb-token")
     def set_cue_tmdb_token(body: TmdbTokenBody):

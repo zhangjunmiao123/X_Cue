@@ -1643,7 +1643,19 @@ class FeaturedLocalizer:
             with contextlib.suppress(Exception):
                 client.close()
 
-    def _tmdb_lookup(self, client, item: dict) -> dict:
+    def detail_metadata(self, item: dict) -> dict:
+        if not self._tmdb_token:
+            return {}
+        client = self._client_factory()
+        try:
+            return self._tmdb_lookup(client, item, with_details=True)
+        except Exception:
+            return {}
+        finally:
+            with contextlib.suppress(Exception):
+                client.close()
+
+    def _tmdb_lookup(self, client, item: dict, with_details: bool = False) -> dict:
         if not self._tmdb_token:
             return {}
         source = str(item.get("source") or "")
@@ -1732,12 +1744,13 @@ class FeaturedLocalizer:
                                 if value and (field in ("title", "overview") or not best.get(field)):
                                     best[field] = value
                 if best:
-                    details = self._tmdb_details(
-                        client, best.get("tmdb_id"), best.get("tmdb_media_type") or media_type
-                    )
-                    for field, value in details.items():
-                        if value and not best.get(field):
-                            best[field] = value
+                    if with_details:
+                        details = self._tmdb_details(
+                            client, best.get("tmdb_id"), best.get("tmdb_media_type") or media_type
+                        )
+                        for field, value in details.items():
+                            if value and not best.get(field):
+                                best[field] = value
                     return best
         return {}
 
