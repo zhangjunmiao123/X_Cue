@@ -877,6 +877,8 @@ def create_app(
             response.headers["Cache-Control"] = "public, max-age=604800"
         elif req_p.startswith("/static/") and req_p.endswith((".js", ".css", ".svg")) and response.status_code == 200:
             response.headers["Cache-Control"] = "public, max-age=86400"
+        elif req_p.startswith("/api/mikan/page/") and response.status_code == 200:
+            response.headers["Cache-Control"] = "private, max-age=300"
         else:
             response.headers["Cache-Control"] = "no-store"
         return response
