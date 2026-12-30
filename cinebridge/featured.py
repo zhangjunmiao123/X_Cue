@@ -903,7 +903,7 @@ class FeaturedLocalizer:
     """
 
     CACHE_KEY = "featured_zh_cache_v1"
-    CACHE_VERSION = 1
+    CACHE_VERSION = 2
     SUCCESS_TTL = 30 * 86400
     FAILURE_TTL = 7 * 86400
     REQUEST_INTERVAL = 0.5

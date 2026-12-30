@@ -387,7 +387,7 @@ def test_hub_applies_cached_zh_metadata_without_starting_a_worker(tmp_path):
         "featured_zh_cache_v1",
         json.dumps(
             {
-                "version": 1,
+                "version": 2,
                 "entries": {
                     "simkl:1": {
                         "title": "沙丘3",
