@@ -3507,7 +3507,8 @@
       mikanPageOpen.hidden = false;
     }
     if (mikanPageLoading) mikanPageLoading.hidden = false;
-    mikanPageFrame.src = `/api/mikan/page/${encodeURIComponent(id)}`;
+    const pageVersion = encodeURIComponent(String(state.data?.version || ""));
+    mikanPageFrame.src = `/api/mikan/page/${encodeURIComponent(id)}${pageVersion ? `?v=${pageVersion}` : ""}`;
     if (!mikanPageDialog.open) mikanPageDialog.showModal();
   }
 
@@ -3706,6 +3707,7 @@
                       ${stageMarkup}
                       <div class="featured-synopsis-wrap">
                         <p class="featured-facts" id="featured-facts"></p>
+                        <span class="featured-facts-divider" aria-hidden="true"></span>
                         <p class="featured-synopsis" id="featured-synopsis"></p>
                         <button type="button" class="featured-detail-link" data-action="open-featured-detail">展开简介与更多资料 ›</button>
                       </div>
@@ -3737,7 +3739,10 @@
         const rail = $(".featured-rail");
         const active = rail?.querySelector(".featured-cat.active");
         if (!rail || !active) return;
-        rail.scrollLeft = Math.max(0, active.offsetLeft - (rail.clientWidth - active.offsetWidth) / 2);
+        rail.scrollLeft =
+          window.innerWidth > 1180
+            ? 0
+            : Math.max(0, active.offsetLeft - (rail.clientWidth - active.offsetWidth) / 2);
       });
     }
 
@@ -4142,7 +4147,7 @@
           .map((it) => String(it.info_hash || "").toLowerCase())
           .filter((hash) => /^[0-9a-f]{40}$/.test(hash))
       ),
-    ].slice(0, 24);
+    ].slice(0, 18);
     const missing = hashes.filter(
       (hash) => !state.torrentStats.has(hash) && !state.torrentStatsPending.has(hash)
     );
@@ -4321,12 +4326,17 @@
     const bestItem = filtered[0] || null;
     const seedKnownCount = filtered.filter((it) => knownCount(it.seeders) !== null).length;
     const unknownSeedCount = filtered.length - seedKnownCount;
+    const seedStatsPending = state.torrentStatsPending.size > 0;
     const qualityHint =
       unknownSeedCount > 0
         ? `<div class="search-quality-note">${
-          seedKnownCount > 0
+            seedStatsPending ? '<span class="search-seed-loading">正在后台查询做种数…</span> ' : ""
+          }${
+            seedKnownCount > 0
               ? `${seedKnownCount} 条已获取做种数据；其余 ${unknownSeedCount} 条未查到做种数，无法判断做种速度。`
-              : `当前 ${unknownSeedCount} 条来源均未提供做种数，无法判断做种速度。`
+              : seedStatsPending
+                ? ""
+                : `当前 ${unknownSeedCount} 条来源均未提供做种数，无法判断做种速度。`
           }接入 Prowlarr 可提高做种数据覆盖率，并查看下载中人数。</div>`
         : "";
     return `
@@ -5848,11 +5858,12 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           }
         }
       }
+      const seedStatsTask = refreshSearchSeedStats(seq);
       if (state.drawerMode === "search") {
         drawerContent.innerHTML = renderSearchDrawerHtml(true);
       }
       prewarmVisibleSearchMagnets(seq);
-      refreshSearchSeedStats(seq).catch(() => {});
+      seedStatsTask.catch(() => {});
     } catch (err) {
       if (seq !== state.searchSeq || err?.name === "AbortError") return;
       state.searchAbort = null;

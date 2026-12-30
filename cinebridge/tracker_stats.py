@@ -22,8 +22,8 @@ CACHE_TTL = 600
 NEGATIVE_TTL = 120
 CACHE_MAX = 2000
 MAX_HASHES = 48
-_TIMEOUT = 3.2
-_WORKERS = 6
+_TIMEOUT = 2.2
+_WORKERS = 10
 _cache: dict[str, tuple[float, dict | None]] = {}
 _cache_lock = threading.Lock()
 

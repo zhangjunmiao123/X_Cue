@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 0.8.7 公开 Tracker 异步补全做种数、搜索空结果可自动盯片、最受期待加入片单默认盯片，并优化 Mikan 分隔线和精选分类栏居中；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
+changelog                  = 0.8.8 主舞台基本信息与简介之间加分界线、Mikan 字幕组默认全部展开、分类栏固定居中、做种查询提速并显示查询中提示；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。

@@ -2289,7 +2289,7 @@ dialog > #toast {
   max-width: 100%;
   margin: 0 auto;
   padding: 3px 4px;
-  overflow-x: auto;
+  overflow: visible;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
   scroll-snap-type: x proximity;
@@ -2512,7 +2512,7 @@ dialog > #toast {
 .featured-synopsis-wrap {
   --synopsis-lines: 4;
   width: min(860px, 94%);
-  height: 128px;
+  height: 142px;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2596,6 +2596,20 @@ dialog > #toast {
 
 .featured-facts:empty {
   visibility: hidden;
+}
+
+.featured-facts-divider {
+  flex: none;
+  width: min(620px, 78%);
+  height: 1px;
+  margin: 5px 0 3px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.16) 18%,
+    rgba(255, 255, 255, 0.16) 82%,
+    transparent
+  );
 }
 
 .featured-detail-link {
@@ -3996,6 +4010,10 @@ dialog > #toast {
   line-height: 1.5;
 }
 
+.search-seed-loading {
+  color: rgba(255, 212, 138, 0.72);
+}
+
 /* ---------- Mikan 追番抽屉 ---------- */
 
 #open-mikan-btn.has-attention {
@@ -4273,14 +4291,14 @@ dialog > #toast {
 @media (min-height: 1000px) and (min-width: 641px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 5;
-    height: 148px;
+    height: 162px;
   }
 }
 
 @media (max-height: 800px) and (min-width: 981px) {
   .featured-synopsis-wrap {
     --synopsis-lines: 3;
-    height: 109px;
+    height: 124px;
   }
 
   .featured-synopsis {
@@ -4557,6 +4575,7 @@ dialog > #toast {
     display: flex;
     justify-content: flex-start;
     gap: 8px;
+    overflow-x: auto;
   }
 
   .featured-fixed-tabs {
