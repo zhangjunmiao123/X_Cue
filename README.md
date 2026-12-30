@@ -4,7 +4,7 @@
 
 保留 Cue 的豆瓣「想看」、3D 海报舞台、纯复制磁力、iPhone 侧键识屏和本地加密存储；新增迅雷下载、AniList/Simkl 每日精选与 Mikan 追番自动下载。
 
-![X_Cue 0.3.1 精选页实机预览](docs/featured-0.3.1.jpg)
+![X_Cue 0.4.1 精选页实机预览](docs/featured-0.4.1.jpg)
 
 > 项目主页：[zhangjunmiao123/X_Cue](https://github.com/zhangjunmiao123/X_Cue)
 >
