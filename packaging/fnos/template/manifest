@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 0.3.0 基于 Cue 的迅雷改版源码模板；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
+changelog                  = 0.3.1 基于 Cue 的迅雷改版源码模板；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。

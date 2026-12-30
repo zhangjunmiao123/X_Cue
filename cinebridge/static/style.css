@@ -2498,6 +2498,45 @@ dialog > #toast {
   background: rgba(255, 255, 255, 0.07);
 }
 
+.featured-empty {
+  position: relative;
+  z-index: 2;
+  width: min(620px, calc(100% - 28px));
+  margin-top: 26px;
+  padding: 38px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 14, 20, 0.58);
+  -webkit-backdrop-filter: blur(24px) saturate(130%);
+  backdrop-filter: blur(24px) saturate(130%);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.36);
+  text-align: center;
+}
+
+.featured-empty-eyebrow {
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.15em;
+}
+
+.featured-empty h2 {
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.featured-empty p {
+  max-width: 480px;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
 /* ---------- Mikan 追番抽屉 ---------- */
 
 #open-mikan-btn.has-attention {

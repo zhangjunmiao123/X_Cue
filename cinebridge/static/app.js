@@ -166,81 +166,6 @@
     },
   };
 
-  const FEATURED_FILMS = [
-    {
-      key: "feat-dune2",
-      title: "沙丘 2",
-      searchQuery: "沙丘 2",
-      year: 2024,
-      spec: "4K UHD · 杜比视界",
-      poster: "/static/posters/dune2.jpg",
-      paletteKey: "dune2",
-    },
-    {
-      key: "feat-oppenheimer",
-      title: "奥本海默",
-      searchQuery: "奥本海默",
-      year: 2023,
-      spec: "4K IMAX · 全景声",
-      poster: "/static/posters/oppenheimer.jpg",
-      paletteKey: "oppenheimer",
-    },
-    {
-      key: "feat-bladerunner2049",
-      title: "银翼杀手 2049",
-      searchQuery: "银翼杀手 2049",
-      year: 2017,
-      spec: "4K HDR · 全景声",
-      poster: "/static/posters/bladerunner2049.jpg",
-      paletteKey: "bladerunner2049",
-    },
-    {
-      key: "feat-forrestgump",
-      title: "阿甘正传",
-      searchQuery: "阿甘正传",
-      year: 1994,
-      spec: "4K UHD · 奥斯卡最佳影片",
-      poster: "/static/posters/forrestgump.jpg",
-      paletteKey: "forrestgump",
-    },
-    {
-      key: "feat-interstellar",
-      title: "星际穿越",
-      searchQuery: "星际穿越",
-      year: 2014,
-      spec: "4K IMAX · 全景声",
-      poster: "/static/posters/interstellar.jpg",
-      paletteKey: "interstellar",
-    },
-    {
-      key: "feat-inception",
-      title: "盗梦空间",
-      searchQuery: "盗梦空间",
-      year: 2010,
-      spec: "4K UHD · IMAX",
-      poster: "/static/posters/inception.jpg",
-      paletteKey: "inception",
-    },
-    {
-      key: "feat-wanderingearth2",
-      title: "流浪地球 2",
-      searchQuery: "流浪地球2",
-      year: 2023,
-      spec: "4K IMAX · 杜比全景声",
-      poster: "/static/posters/wanderingearth2.jpg",
-      paletteKey: "wanderingearth2",
-    },
-    {
-      key: "feat-matrix",
-      title: "黑客帝国",
-      searchQuery: "黑客帝国",
-      year: 1999,
-      spec: "4K UHD · 杜比视界重制",
-      poster: "/static/posters/matrix.jpg",
-      paletteKey: "matrix",
-    },
-  ];
-
   const LOCAL_POSTER_MATCHERS = [
     { re: /沙丘\s*2|dune.*two/i, poster: "/static/posters/dune2.jpg", paletteKey: "dune2" },
     { re: /奥本海默|oppenheimer/i, poster: "/static/posters/oppenheimer.jpg", paletteKey: "oppenheimer" },
@@ -1406,39 +1331,10 @@
     return `${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")} ${time}`;
   }
 
-  function localFeaturedCategory() {
-    return {
-      id: "editors",
-      name: "电影精选",
-      group: "movie",
-      kind: "ranking",
-      subtitle: "本地编辑片单 · 不随每日更新",
-      board_title: "电影精选",
-      eyebrow: "LOCAL EDITORS",
-      source: "local",
-      items: FEATURED_FILMS.map((film, index) => ({
-        id: film.key,
-        title: film.title,
-        search_query: film.searchQuery,
-        year: film.year,
-        rank: index + 1,
-        format_label: "电影",
-        rating: null,
-        poster: film.poster,
-        banner: "",
-        paletteKey: film.paletteKey,
-        meta_text: `${film.year} · 电影`,
-        overview: film.spec,
-        source: "local",
-      })),
-    };
-  }
-
   function featuredCategories() {
-    const remote = Array.isArray(state.featured?.categories)
+    return Array.isArray(state.featured?.categories)
       ? state.featured.categories.filter((category) => category?.id && Array.isArray(category.items) && category.items.length)
       : [];
-    return [...remote, localFeaturedCategory()];
   }
 
   function syncFeaturedCategory() {
@@ -1455,7 +1351,7 @@
 
   function activeFeaturedCategory() {
     syncFeaturedCategory();
-    return featuredCategories().find((category) => category.id === state.featuredCategory) || localFeaturedCategory();
+    return featuredCategories().find((category) => category.id === state.featuredCategory) || null;
   }
 
   function featuredBaseMeta(raw, isSchedule) {
@@ -1477,6 +1373,7 @@
     const isXunleiMode = state.data?.mode === "xunlei";
     const { byCleanTitle } = taskMaps();
     const category = activeFeaturedCategory();
+    if (!category) return [];
     const isSchedule = category.kind === "schedule";
     return (category.items || []).map((raw, index) => {
       const title = String(raw.title || raw.search_query || "").trim();
@@ -1778,7 +1675,7 @@
   function computeHeroTitle() {
     if (activeDeckKey() !== "featured") return "想看电影？X_Cue 一下就好";
     const category = activeFeaturedCategory();
-    if (category.source === "local") return "想看电影？X_Cue 一下就好";
+    if (!category) return "今天想看哪部？";
     if (category.group === "anime") return "今天想看哪部番？";
     if (category.group === "tv") return "想追哪部好剧？";
     return "今晚看哪部电影？";
@@ -1787,6 +1684,7 @@
   function computeHeroKicker() {
     if (activeDeckKey() !== "featured") return "";
     const category = activeFeaturedCategory();
+    if (!category) return "X_CUE SELECT";
     const sourceMeta = state.featured?.sources?.[category.source];
     const date = sourceMeta?.date || state.featured?.date || "";
     const suffix = date ? ` · ${date.replace(/-/g, ".")}` : "";
@@ -1799,8 +1697,10 @@
     if (!d) return "";
     if (activeDeckKey() === "featured") {
       const category = activeFeaturedCategory();
+      if (!category) {
+        return state.featured?.error ? "榜单暂时无法更新，稍后刷新重试" : "正在准备今日精选…";
+      }
       const count = (category.items || []).length;
-      if (category.source === "local") return `${category.subtitle} · ${count} 部`;
       const stale = Boolean(state.featured?.sources?.[category.source]?.stale);
       return `${category.subtitle} · ${count} 部 · ${stale ? "缓存榜单" : "每日更新"}`;
     }
@@ -2359,7 +2259,6 @@
   }
 
   function featuredSourceSummary(category) {
-    if (category.source === "local") return "本地精选";
     const sourceMeta = state.featured?.sources?.[category.source];
     const name = sourceMeta?.name || String(category.source || "").toUpperCase();
     return `${name} · ${sourceMeta?.stale ? "缓存" : "每日更新"}`;
@@ -2369,6 +2268,9 @@
     return featuredCategories()
       .map((category, index) => {
         const active = category.id === state.featuredCategory;
+        const sourceName =
+          category.source === "simkl" ? "Simkl" : category.source === "anilist" ? "AniList" : "";
+        const sourceTitle = sourceName ? `来源：${sourceName}` : "";
         return `
           <button
             type="button"
@@ -2377,12 +2279,24 @@
             class="featured-cat ${active ? "active" : ""}"
             data-action="featured-category"
             data-cat="${esc(category.id)}"
+            title="${esc(sourceTitle)}"
           >
             <span class="featured-cat-index num">${String(index + 1).padStart(2, "0")}</span>
             <span class="featured-cat-name">${esc(category.name)}</span>
           </button>`;
       })
       .join("");
+  }
+
+  function renderFeaturedEmptyHtml() {
+    const error = String(state.featured?.error || "").trim();
+    return `
+      <div class="featured-empty">
+        <div class="featured-empty-eyebrow">ANILIST + SIMKL</div>
+        <h2>精选榜单暂时无法更新</h2>
+        <p>${error ? esc(error) : "暂时没有获取到可用榜单，稍后再试一次。"}</p>
+        <button type="button" class="ghost btn-sm" data-action="refresh-featured">重新加载</button>
+      </div>`;
   }
 
   function renderFeaturedBoardHtml(items, category) {
@@ -2443,6 +2357,8 @@
     const isFeatured = deckKey === "featured";
     const items = currentDeckItems();
     const isEmptyMine = deckKey === "mine" && items.length === 0;
+    const isEmptyFeatured = isFeatured && items.length === 0;
+    const isEmptyStage = isEmptyMine || isEmptyFeatured;
     const activeCategory = isFeatured ? activeFeaturedCategory() : null;
     const heroKicker = computeHeroKicker();
     const heroTitle = computeHeroTitle();
@@ -2473,18 +2389,20 @@
 
         ${
           isFeatured
-            ? `
-              <div class="featured-rail-wrap">
-                <div class="featured-rail" role="tablist" aria-label="精选分类">${renderFeaturedRailHtml()}</div>
-              </div>
-              <div class="featured-layout">
-                <div class="featured-stage-col">
-                  ${stageMarkup}
-                  <p class="featured-synopsis" id="featured-synopsis"></p>
+            ? isEmptyFeatured
+              ? renderFeaturedEmptyHtml()
+              : `
+                <div class="featured-rail-wrap">
+                  <div class="featured-rail" role="tablist" aria-label="精选分类">${renderFeaturedRailHtml()}</div>
                 </div>
-                ${renderFeaturedBoardHtml(items, activeCategory)}
-              </div>
-            `
+                <div class="featured-layout">
+                  <div class="featured-stage-col">
+                    ${stageMarkup}
+                    <p class="featured-synopsis" id="featured-synopsis"></p>
+                  </div>
+                  ${renderFeaturedBoardHtml(items, activeCategory)}
+                </div>
+              `
             : isEmptyMine
               ? renderMineEmptyStageHtml()
               : stageMarkup
@@ -2513,7 +2431,7 @@
       });
     }
 
-    if (!isEmptyMine) {
+    if (!isEmptyStage) {
       bindCoverFlowGestures();
       const fallbackIdx = defaultDeckIndex(items.length);
       const savedIdx = state.savedPosByDeck[activeDeckPositionKey()];
@@ -4238,9 +4156,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     }
   }
 
-  async function loadFeatured() {
+  async function loadFeatured({ force = false } = {}) {
     if (state.featuredLoading) return state.featuredLoading;
-    state.featuredLoading = api("/api/cue/featured")
+    state.featuredLoading = api(force ? "/api/cue/featured?force=1" : "/api/cue/featured")
       .then((payload) => {
         if (payload && Array.isArray(payload.categories)) {
           if (payload.categories.length || !state.featured) {
@@ -4670,6 +4588,18 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         }
       } else if (action === "focus-featured") {
         focusFeaturedIndex(Number(btn.dataset.index));
+      } else if (action === "refresh-featured") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          const payload = await loadFeatured({ force: true });
+          if (state.view === "home" && activeDeckKey() === "featured") {
+            renderHomeView({ animate: true, choreo: "switch" });
+          }
+          showToast(payload?.categories?.length ? "精选榜单已更新" : "精选榜单暂时仍不可用");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "open-mikan") {
         openMikanDrawer();
       } else if (action === "close-dialog") {

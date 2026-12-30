@@ -289,8 +289,10 @@ class StaticSource:
         self.categories = categories
         self.stale = stale
         self.refreshed = False
+        self.force_calls = []
 
     def get_payload(self, force=False):
+        self.force_calls.append(force)
         return {
             "source": self.source_id,
             "categories": self.categories,
@@ -331,13 +333,17 @@ def test_featured_api_and_local_image_cache(tmp_path, monkeypatch):
     app = create_app(tmp_path, worker=False, use_default_source=False)
     client = TestClient(app)
 
-    app.state.engine.featured = StaticSource(
+    fake_featured = StaticSource(
         "anilist",
         [{"id": "anime_season", "name": "当季新番", "items": []}],
     )
+    app.state.engine.featured = fake_featured
     response = client.get("/api/cue/featured")
     assert response.status_code == 200
     assert response.json()["categories"][0]["id"] == "anime_season"
+    forced = client.get("/api/cue/featured?force=1")
+    assert forced.status_code == 200
+    assert fake_featured.force_calls[-1] is True
 
     png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -408,3 +414,6 @@ def test_frontend_contains_featured_and_mikan_surfaces():
         assert marker in css
     assert 'id="open-mikan-btn"' in html
     assert 'id="mikan-count"' in html
+    assert "电影精选" not in js
+    assert "FEATURED_FILMS" not in js
+    assert "featured-empty" in css

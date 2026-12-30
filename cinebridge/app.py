@@ -1568,8 +1568,8 @@ def create_app(
         }
 
     @app.get("/api/cue/featured")
-    def cue_featured():
-        return engine.featured.get_payload()
+    def cue_featured(force: bool = False):
+        return engine.featured.get_payload(force=force)
 
     @app.post("/api/mikan/subscriptions")
     def mikan_add_subscription(body: MikanSubscriptionBody):
