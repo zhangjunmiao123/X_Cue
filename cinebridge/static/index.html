@@ -7,7 +7,7 @@
     <title>X_Cue · 想看电影？X_Cue 一下就好</title>
     <meta name="application-name" content="X_Cue" />
     <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/style.css?v=0.9.9" />
+    <link rel="stylesheet" href="/static/style.css?v=0.9.10" />
   </head>
   <body>
     <canvas id="ambient-canvas" class="ambient-canvas" aria-hidden="true"></canvas>
@@ -15,13 +15,25 @@
 
     <header class="topbar">
       <div class="topbar-inner">
-        <a href="#home" class="brand" id="brand-link" aria-label="X_Cue 首页">
-          <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true">
-            <path class="brand-arc" d="M15.5 8.5a9.5 9.5 0 1 0 0 19" />
-            <path class="brand-play" d="m19.5 11.5 10 6.5-10 6.5z" />
-          </svg>
-          <span class="brand-name">X_Cue</span>
-        </a>
+        <div class="brand-wrap" id="brand-wrap">
+          <a href="#home" class="brand" id="brand-link" aria-label="X_Cue 后台任务与本地化队列">
+            <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true">
+              <path class="brand-arc" d="M15.5 8.5a9.5 9.5 0 1 0 0 19" />
+              <path class="brand-play" d="m19.5 11.5 10 6.5-10 6.5z" />
+            </svg>
+            <span class="brand-name">X_Cue</span>
+          </a>
+          <div class="brand-status-popover" id="brand-status-popover" role="status" aria-live="polite">
+            <div class="brand-popover-head">
+              <span class="status-dot" id="brand-status-dot" aria-hidden="true"></span>
+              <strong id="brand-status-title">后台状态读取中</strong>
+              <span class="badge brand-popover-badge" id="brand-status-badge"></span>
+            </div>
+            <div class="brand-popover-summary" id="brand-status-summary">正在读取后台任务与本地化队列…</div>
+            <div class="brand-popover-meta" id="brand-status-meta"></div>
+            <div class="brand-popover-hint">点击查看详细信息</div>
+          </div>
+        </div>
 
         <div class="topbar-main-tabs-wrap" id="topbar-main-tabs" hidden></div>
 
@@ -131,6 +143,14 @@
       <div id="dialog-content"></div>
     </dialog>
 
+    <dialog id="background-detail-dialog" class="background-detail-dialog" aria-labelledby="background-detail-title">
+      <div class="dialog-head">
+        <h2 class="dialog-title" id="background-detail-title">后台任务与本地化队列</h2>
+        <button type="button" class="icon-close" data-action="close-background-detail" aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-body" id="background-detail-body"></div>
+    </dialog>
+
     <dialog id="featured-detail-dialog" class="featured-detail-dialog" aria-labelledby="featured-dialog-title">
       <div class="dialog-head">
         <div class="dialog-title" id="featured-dialog-title">作品详情</div>
@@ -180,6 +200,6 @@
     </div>
 
     <div id="announcer" class="sr-only" aria-live="polite"></div>
-    <script src="/static/app.js?v=0.9.9" defer></script>
+    <script src="/static/app.js?v=0.9.10" defer></script>
   </body>
 </html>

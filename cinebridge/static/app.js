@@ -40,6 +40,9 @@
   const topbar = $(".topbar");
   const topbarMainTabs = $("#topbar-main-tabs");
   const brandLink = $("#brand-link");
+  const brandWrap = $("#brand-wrap");
+  const backgroundDetailDialog = $("#background-detail-dialog");
+  const backgroundDetailBody = $("#background-detail-body");
   const toastEl = $("#toast");
   const toastText = $("#toast-text");
   const toastAction = $("#toast-action");
@@ -306,6 +309,7 @@
     backgroundJobs: null,
     backgroundJobsLoading: false,
     backgroundJobsError: "",
+    backgroundJobsFetchedAt: 0,
     prowlarrProbe: null,
     paletteCache: new Map(),
     fallbackPosterCache: new Map(),
@@ -4472,7 +4476,9 @@
     }
     state.returnToSheet = null;
     state.drawerMode = "";
-    const hasOpenDialog = Boolean(dialogEl.open && !state.dialogClosing);
+    const hasOpenDialog = Boolean(
+      (dialogEl.open && !state.dialogClosing) || backgroundDetailDialog?.open
+    );
     if (!fromPopstate && !keepHistory && state.overlayDepth > 0 && !hasOpenDialog) {
       popOverlayHistoryTo(0);
     }
@@ -5688,9 +5694,6 @@
     if (state.settingsMode === "xunlei" && (state.data.connections || []).some((c) => c.kind === "xunlei")) {
       loadXunleiDownloadDirs();
     }
-    if (!state.data.demo_mode) {
-      loadBackgroundJobs({ silent: Boolean(state.backgroundJobs) });
-    }
     if (focusDouban) {
       const inp = $("#settings-douban-input");
       if (inp) inp.focus();
@@ -5907,9 +5910,60 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       </div>`;
   }
 
+  function updateBrandStatusPopover() {
+    const titleEl = $("#brand-status-title");
+    if (!titleEl) return;
+    const dotEl = $("#brand-status-dot");
+    const badgeEl = $("#brand-status-badge");
+    const summaryEl = $("#brand-status-summary");
+    const metaEl = $("#brand-status-meta");
+    const jobs = state.backgroundJobs;
+    if (state.data?.demo_mode) {
+      titleEl.textContent = "演示模式";
+      dotEl.className = "status-dot";
+      badgeEl.textContent = "";
+      summaryEl.textContent = "演示环境不运行后台任务与本地化队列。";
+      metaEl.textContent = "";
+      return;
+    }
+    if (!jobs) {
+      titleEl.textContent = state.backgroundJobsError ? "后台状态不可用" : "后台状态读取中";
+      dotEl.className = `status-dot${state.backgroundJobsError ? " warn" : ""}`;
+      badgeEl.textContent = "";
+      summaryEl.textContent = state.backgroundJobsError || "正在读取后台任务与本地化队列…";
+      metaEl.textContent = "";
+      return;
+    }
+    const worker = jobs.worker || {};
+    const loc = jobs.localization || {};
+    const taskCounts = jobs.tasks?.counts || {};
+    const monitors = jobs.monitors || {};
+    const mikan = jobs.mikan || {};
+    const total = Number(loc.total) || 0;
+    const pending = Number(loc.pending) || 0;
+    const failed = Number(loc.failed) || 0;
+    const completed = Math.max(0, total - pending);
+    const progress = total ? Math.max(0, Math.min(100, Math.round((completed / total) * 100))) : 0;
+    const hasError = Boolean(worker.message);
+    titleEl.textContent = !worker.enabled
+      ? "后台未启用"
+      : hasError
+        ? "后台线程异常"
+        : loc.running
+          ? "后台补全中"
+          : "后台运行中";
+    dotEl.className = `status-dot${hasError || failed ? " warn" : worker.enabled ? " ok" : ""}`;
+    badgeEl.textContent = total ? `${progress}%` : "空闲";
+    summaryEl.textContent = total
+      ? `本地化 ${completed}/${total} · 待补全 ${pending} · 失败 ${failed}`
+      : worker.message || "本地化队列暂无条目";
+    metaEl.textContent = `下载中 ${Number(taskCounts.downloading) || 0} · 排队 ${Number(taskCounts.queued) || 0} · 盯片 ${Number(monitors.total) || 0} · Mikan ${Number(mikan.enabled) || 0}/${Number(mikan.total) || 0}`;
+  }
+
   function updateBackgroundJobsPanel() {
     const slot = $("#background-jobs-slot");
     if (slot) slot.innerHTML = renderBackgroundJobsHtml();
+    updateBrandStatusPopover();
   }
 
   async function loadBackgroundJobs({ silent = false } = {}) {
@@ -5923,6 +5977,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       if (jobs && typeof jobs === "object") {
         state.backgroundJobs = jobs;
         state.backgroundJobsError = "";
+        state.backgroundJobsFetchedAt = Date.now();
       }
     } catch (err) {
       if (!state.backgroundJobs) {
@@ -5932,6 +5987,27 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       state.backgroundJobsLoading = false;
       updateBackgroundJobsPanel();
     }
+  }
+
+  function openBackgroundJobDetail() {
+    if (!backgroundDetailDialog || !backgroundDetailBody) return;
+    if (state.data?.demo_mode) {
+      backgroundDetailBody.innerHTML = `<div class="empty-row">演示环境不运行后台任务与本地化队列。</div>`;
+    } else {
+      backgroundDetailBody.innerHTML = `
+        <p class="background-detail-lede">悬停左上角 X_Cue 可查看简略状态；本窗口展示完整后台队列，面板打开期间会自动刷新。</p>
+        <div id="background-jobs-slot">${renderBackgroundJobsHtml()}</div>
+      `;
+    }
+    if (!backgroundDetailDialog.open) backgroundDetailDialog.showModal();
+    if (!state.data?.demo_mode) {
+      loadBackgroundJobs({ silent: Boolean(state.backgroundJobs) });
+    }
+    syncOverlayBackdropState();
+  }
+
+  function closeBackgroundJobDetail() {
+    if (backgroundDetailDialog?.open) backgroundDetailDialog.close();
   }
 
   function renderSettingsDialog({ openAdvanced = false, preserveDrafts = false } = {}) {
@@ -6292,17 +6368,6 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
                 : ""
             }
           </form>
-        </section>
-
-        <section class="setting-group" id="background-jobs-section">
-          <div class="setting-head">
-            <h3 class="setting-title">后台任务与本地化队列</h3>
-            <span class="badge ${state.backgroundJobs?.localization?.running ? "blue" : ""}">${
-              state.backgroundJobs?.localization?.running ? "补全中" : "队列快照"
-            }</span>
-          </div>
-          <p class="step-desc" style="margin-top:0;">展示下载任务、自建片单盯片、Mikan 追番和豆瓣 / TMDB 中文资料补全的实时队列。之前长期停在“待补全”的条目，可以在这里重新排队。</p>
-          <div id="background-jobs-slot">${renderBackgroundJobsHtml()}</div>
         </section>
 
         <details class="advanced-drawer" ${openAdvanced ? "open" : ""}>
@@ -7355,6 +7420,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         }
       } else if (action === "open-featured-detail") {
         openFeaturedDetail();
+      } else if (action === "close-background-detail") {
+        closeBackgroundJobDetail();
       } else if (action === "close-featured-detail") {
         closeFeaturedDetail();
       } else if (action === "close-download-dialog") {
@@ -8702,6 +8769,23 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     closeDialog();
   });
 
+  let backgroundDetailDownTarget = null;
+  if (backgroundDetailDialog) {
+    backgroundDetailDialog.addEventListener("pointerdown", (e) => {
+      backgroundDetailDownTarget = e.target;
+    });
+    backgroundDetailDialog.addEventListener("click", (e) => {
+      if (e.target === backgroundDetailDialog && backgroundDetailDownTarget === backgroundDetailDialog) {
+        closeBackgroundJobDetail();
+      }
+      backgroundDetailDownTarget = null;
+    });
+    backgroundDetailDialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closeBackgroundJobDetail();
+    });
+  }
+
   let featuredDialogDownTarget = null;
   if (featuredDialog) {
     featuredDialog.addEventListener("pointerdown", (e) => {
@@ -8792,22 +8876,23 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
   openSettingsBtn.addEventListener("click", () => openSettingsDialog());
   modePill.addEventListener("click", () => openSettingsDialog());
 
+  brandWrap?.addEventListener("mouseenter", () => {
+    brandWrap.classList.add("is-peeking");
+    if (
+      state.data &&
+      !state.data.demo_mode &&
+      !state.backgroundJobsLoading &&
+      Date.now() - (state.backgroundJobsFetchedAt || 0) > 8000
+    ) {
+      loadBackgroundJobs({ silent: Boolean(state.backgroundJobs) }).catch(() => {});
+    }
+  });
+  brandWrap?.addEventListener("mouseleave", () => {
+    brandWrap.classList.remove("is-peeking");
+  });
   brandLink.addEventListener("click", (e) => {
     e.preventDefault();
-    if (!state.data) return;
-    if (state.drawerMode) {
-      closeDrawer();
-      return;
-    }
-    if (state.view === "setup") {
-      if (window.location.hash === "#setup") history.replaceState(null, "", "#home");
-      contentEl.classList.add("view-fading");
-      setTimeout(() => {
-        contentEl.classList.remove("view-fading");
-        state.view = "home";
-        renderHomeView({ animate: true, choreo: "intro" });
-      }, 180);
-    }
+    openBackgroundJobDetail();
   });
 
   window.addEventListener("hashchange", () => {
@@ -8853,6 +8938,9 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         </div>
       `;
     }
+    if (state.data && !state.data.demo_mode) {
+      loadBackgroundJobs({ silent: true }).catch(() => {});
+    }
     state.pollTimer = setInterval(() => {
       if (document.hidden) return;
       loadState({ silent: true }).catch(() => {});
@@ -8861,14 +8949,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       }
     }, 6000);
     setInterval(() => {
-      if (
-        dialogEl.open &&
-        !state.dialogClosing &&
-        !state.data?.demo_mode &&
-        !state.backgroundJobsLoading
-      ) {
-        loadBackgroundJobs({ silent: true }).catch(() => {});
-      }
+      if (document.hidden || state.data?.demo_mode || state.backgroundJobsLoading) return;
+      loadBackgroundJobs({ silent: true }).catch(() => {});
     }, 30000);
     window.setTimeout(() => {
       if (state.view === "home" && state.data && !state.data.demo_mode) {

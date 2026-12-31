@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 from fastapi.testclient import TestClient
@@ -297,3 +298,16 @@ def test_douban_annual_tv_collections_keep_tv_format(tmp_path, monkeypatch):
     assert categories[0]["items"][0]["format_label"] == "剧集"
     assert categories[1]["items"][0]["format_label"] == "综艺"
     assert categories[1]["group"] == "douban_annual"
+
+
+def test_background_dashboard_lives_in_brand_popover_and_detail_dialog():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "cinebridge" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (root / "cinebridge" / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'id="brand-status-popover"' in html
+    assert 'id="background-detail-dialog"' in html
+    assert 'id="background-detail-body"' in html
+    assert 'id="background-jobs-section"' not in app_js
+    assert 'brandLink.addEventListener("click"' in app_js
+    assert "openBackgroundJobDetail();" in app_js
+    assert 'action === "close-background-detail"' in app_js

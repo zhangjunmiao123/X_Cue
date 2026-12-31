@@ -13,4 +13,4 @@ service_port               = 8766
 checkport                  = true
 ctl_stop                   = true
 disable_authorization_path = true
-changelog                  = 0.9.9 新增 Prowlarr 一键接入与做种筛选、后台任务与本地化队列、搜索历史/收藏/批量操作、豆瓣剧集分类与年度榜单、片单排序导入导出、下载批量操作与移动端适配；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
+changelog                  = 0.9.10 后台任务与本地化队列改到左上角 X_Cue：悬停显示简略信息，点击打开独立详情弹窗；设置页移除后台面板；飞牛上请优先使用 Docker Compose（docker-compose.fnos.yml）部署。
