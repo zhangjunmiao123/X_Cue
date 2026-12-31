@@ -789,6 +789,52 @@ class ProwlarrSource:
             )
         return result
 
+    def probe(self):
+        """Validate the API key and report the enabled indexer count."""
+        if not self.base:
+            raise ValueError("请先配置 Prowlarr 地址")
+        if not self.token:
+            raise ValueError("请先在 Prowlarr 设置中填写 API Key")
+        url = self.base + "/api/v1/indexer"
+        try:
+            response = self.http.get(
+                url,
+                headers={"Accept": "application/json", "X-Api-Key": self.token},
+                timeout=20.0,
+            )
+        except httpx.TimeoutException:
+            raise ValueError("Prowlarr 连接超时，请检查地址或网络") from None
+        except httpx.HTTPError:
+            raise ValueError("Prowlarr 暂时无法连接，请检查地址或网络") from None
+        if response.status_code in (401, 403):
+            raise ValueError("Prowlarr API Key 无效或没有权限")
+        if response.status_code == 429:
+            raise ValueError("Prowlarr 请求过于频繁，请稍后重试")
+        if response.status_code >= 400:
+            raise ValueError(f"Prowlarr 请求失败（HTTP {response.status_code}）")
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ValueError("Prowlarr 返回格式异常") from None
+        rows = payload if isinstance(payload, list) else payload.get("indexers") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError("Prowlarr 返回格式异常")
+        enabled = [
+            row
+            for row in rows
+            if isinstance(row, dict) and bool(row.get("enable", row.get("enabled", True)))
+        ]
+        return {
+            "ok": True,
+            "base_url": self.base,
+            "total_indexers": len([row for row in rows if isinstance(row, dict)]),
+            "enabled_indexers": len(enabled),
+            "indexers": [
+                str(row.get("name") or "未命名索引器")[:80]
+                for row in enabled[:12]
+            ],
+        }
+
     def resolve(self, resource):
         raw = str((resource or {}).get("magnet") or "").strip()
         if raw[:8].lower() == "magnet:?":

@@ -28,6 +28,7 @@ from . import __version__
 from .cd2 import CD2
 from .connectors import (
     DEFAULT_QUALITY_PREF,
+    ProwlarrSource,
     _split_bilingual_segment,
     choose_candidate,
     extract_douban_user_id,
@@ -405,6 +406,25 @@ class Connection(Model):
     kind: Literal["alist", "json", "cd2", "gateway", "prowlarr", "xunlei"]
     config: dict[str, str]
     enabled: bool = True
+
+
+class ProwlarrConnect(Model):
+    url: str = Field(min_length=1, max_length=512)
+    token: str = Field(default="", max_length=512)
+    name: str = Field(default="Prowlarr", max_length=100)
+    connection_id: str | None = None
+
+
+class LocalizationRetry(Model):
+    mode: Literal["failed", "pending", "clear_failed"] = "failed"
+
+
+class PlaylistOrderBody(Model):
+    item_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class XunleiBatchDelete(Model):
+    task_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 class CueModeBody(Model):
@@ -1031,6 +1051,16 @@ def create_app(
                 adapter = CD2(c["config"])
                 entries = adapter.ls(c["config"].get("root", "/"))
                 return {"ok": True, "message": f"目录可读，共 {len(entries)} 个条目；写入能力在下载时验证"}
+            if c["kind"] == "prowlarr":
+                adapter = ProwlarrSource(c["config"])
+                info = adapter.probe()
+                return {
+                    "ok": True,
+                    "message": (
+                        f"已连上 Prowlarr，启用索引器 {info['enabled_indexers']}/{info['total_indexers']}"
+                    ),
+                    "probe": info,
+                }
             adapter = engine.source(c)
             adapter.search("__cinebridge_connection_test__")
             return {"ok": True, "message": "资源源可访问"}
@@ -1043,6 +1073,48 @@ def create_app(
                     adapter.close()
                 elif hasattr(adapter, "http"):
                     adapter.http.close()
+
+    @app.post("/api/prowlarr/connect")
+    def prowlarr_connect(body: ProwlarrConnect):
+        """One-click save + probe for a self-hosted Prowlarr connection."""
+        _guard_demo()
+        existing = None
+        if body.connection_id:
+            existing = store.connection(body.connection_id, private=True)
+            if not existing or existing.get("kind") != "prowlarr":
+                raise ValueError("要更新的 Prowlarr 连接不存在")
+        token = str(body.token or "").strip()
+        if not token and existing:
+            token = str((existing.get("config") or {}).get("token") or "").strip()
+        if not token:
+            raise ValueError("请填写 Prowlarr API Key")
+        base_url = str(body.url or "").strip().rstrip("/")
+        if not base_url:
+            raise ValueError("请填写 Prowlarr 地址")
+        adapter = ProwlarrSource({"url": base_url, "token": token})
+        try:
+            info = adapter.probe()
+        finally:
+            adapter.close()
+        name = str(body.name or "").strip() or (existing.get("name") if existing else "") or "Prowlarr"
+        payload = {
+            "name": name[:100],
+            "kind": "prowlarr",
+            "config": {"url": base_url, "token": token},
+            "enabled": True,
+        }
+        if existing:
+            payload["id"] = existing["id"]
+        with engine.lock:
+            saved = store.save_connection(payload)
+        return {
+            "ok": True,
+            "message": (
+                f"Prowlarr 已接入，启用索引器 {info['enabled_indexers']}/{info['total_indexers']}"
+            ),
+            "connection": store.connection(saved["id"]),
+            "probe": info,
+        }
 
     @app.get("/api/search")
     def search(q: str = "", alt: str = "", force: bool = False):
@@ -1143,6 +1215,33 @@ def create_app(
             engine.wake()
         return updated
 
+    @app.post("/api/tasks/cancel-queued")
+    def tasks_cancel_queued():
+        _guard_demo()
+        cancelled = 0
+        with engine.lock:
+            for task in store.tasks():
+                if task.get("status") != "queued":
+                    continue
+                store.update_task(task["id"], status="cancelled", message="批量取消了本地待提交任务")
+                store.release_watchlist_task(task["id"])
+                cancelled += 1
+        return {"ok": True, "cancelled": cancelled}
+
+    @app.post("/api/tasks/retry-failed")
+    def tasks_retry_failed():
+        _guard_demo()
+        retried = 0
+        with engine.lock:
+            for task in store.tasks():
+                if task.get("status") != "failed":
+                    continue
+                store.update_task(task["id"], status="queued", progress=0, message="批量重试，已重新排队")
+                retried += 1
+        if retried:
+            engine.wake()
+        return {"ok": True, "retried": retried}
+
     @app.get("/api/xunlei/download-dirs")
     def xunlei_download_dirs():
         _guard_demo()
@@ -1176,6 +1275,52 @@ def create_app(
             adapter.close()
         _attach_xunlei_speeds(conn["id"], rows)
         return {"ok": True, "connection_id": conn["id"], "tasks": rows}
+
+    @app.post("/api/xunlei/tasks/batch-delete")
+    def xunlei_tasks_batch_delete(body: XunleiBatchDelete):
+        _guard_demo()
+        conn = _active_xunlei_connection()
+        if not conn:
+            raise ValueError("请先连接迅雷")
+        task_ids = list(dict.fromkeys(str(item or "").strip() for item in body.task_ids if str(item or "").strip()))
+        if not task_ids:
+            raise ValueError("请选择要删除的迅雷任务")
+        adapter = XunleiDirect(conn["config"])
+        deleted = 0
+        failed = []
+        hashes = []
+        try:
+            for task_id in task_ids:
+                try:
+                    removed = adapter.delete_remote_task(task_id)
+                except Exception:
+                    failed.append(task_id)
+                    continue
+                deleted += 1
+                info_hash = str(removed.get("info_hash") or "").lower()
+                if info_hash:
+                    hashes.append(info_hash)
+        finally:
+            adapter.close()
+        cancelled_local = 0
+        if hashes:
+            wanted = set(hashes)
+            with engine.lock:
+                for task in store.tasks():
+                    if (
+                        task.get("downloader_id") == conn["id"]
+                        and str(task.get("info_hash") or "").lower() in wanted
+                        and task.get("status") not in ("completed", "cancelled")
+                    ):
+                        store.update_task(task["id"], status="cancelled", message="已从迅雷批量删除任务")
+                        store.release_watchlist_task(task["id"])
+                        cancelled_local += 1
+        return {
+            "ok": True,
+            "deleted": deleted,
+            "failed": failed,
+            "cancelled_local": cancelled_local,
+        }
 
     @app.delete("/api/xunlei/tasks/{task_id}")
     def xunlei_task_delete(task_id: str):
@@ -1304,6 +1449,11 @@ def create_app(
         if body.monitor or body.auto_download:
             engine.trigger_search_async()
         return item
+
+    @app.post("/api/playlists/{list_id}/order")
+    def playlist_reorder(list_id: str, body: PlaylistOrderBody):
+        _guard_demo()
+        return store.reorder_custom_playlist_items(list_id, body.item_ids)
 
     @app.post("/api/playlists/{list_id}/items/{item_id}/monitor")
     def playlist_item_monitor(list_id: str, item_id: str, body: PlaylistMonitorBody):
@@ -1712,6 +1862,68 @@ def create_app(
             "mikan": engine.mikan.public_state(),
             "tmdb": engine.featured.localizer.public_config(),
         }
+
+    @app.get("/api/cue/background")
+    def cue_background():
+        if is_demo:
+            return {
+                "demo_mode": True,
+                "worker": {"enabled": worker, "last_tick": engine.last_tick, "message": engine.worker_error},
+                "tasks": {"counts": {}, "total": 0},
+                "localization": {},
+                "monitors": {"total": 0, "counts": {}, "items": []},
+                "mikan": {},
+                "generated_at": time.time(),
+            }
+        payload = {}
+        with contextlib.suppress(Exception):
+            payload = engine.featured.get_payload() or {}
+        localization = payload.get("localization") or {}
+        task_rows = store.tasks()
+        monitor_items = []
+        for playlist in store.custom_playlists():
+            for item in playlist.get("items") or []:
+                if not item.get("monitor"):
+                    continue
+                monitor_items.append(
+                    {
+                        "title": str(item.get("title") or "")[:120],
+                        "status": str(item.get("status") or "waiting"),
+                        "auto_download": bool(item.get("auto_download")),
+                        "last_search": item.get("last_search") or 0,
+                        "last_error": str(item.get("last_error") or "")[:160],
+                    }
+                )
+        mikan = engine.mikan.public_state()
+        subscriptions = list(mikan.get("subscriptions") or [])
+        return {
+            "worker": {"enabled": worker, "last_tick": engine.last_tick, "message": engine.worker_error},
+            "tasks": {
+                "total": len(task_rows),
+                "counts": dict(Counter(task.get("status") for task in task_rows)),
+            },
+            "localization": localization,
+            "monitors": {
+                "total": len(monitor_items),
+                "counts": dict(Counter(item["status"] for item in monitor_items)),
+                "items": monitor_items[:8],
+            },
+            "mikan": {
+                "total": len(subscriptions),
+                "enabled": sum(1 for sub in subscriptions if sub.get("enabled")),
+                "errors": sum(1 for sub in subscriptions if sub.get("last_error")),
+                "last_poll": mikan.get("last_poll") or 0,
+                "poll_interval": mikan.get("poll_interval") or 0,
+                "subscriptions": subscriptions[:8],
+            },
+            "generated_at": time.time(),
+        }
+
+    @app.post("/api/cue/localization/retry")
+    def cue_localization_retry(body: LocalizationRetry):
+        _guard_demo()
+        result = engine.featured.localization_action(body.mode)
+        return result
 
     @app.get("/api/cue/featured")
     def cue_featured(request: Request, force: bool = False, group: str = ""):

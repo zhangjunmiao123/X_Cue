@@ -200,6 +200,17 @@
 
 
   const copyFeedbackTimers = new WeakMap();
+  const SEARCH_PREF_STORAGE = "x_cue_search_prefs_v1";
+  const SEARCH_HISTORY_STORAGE = "x_cue_search_history_v1";
+  const SEARCH_FAVORITES_STORAGE = "x_cue_search_favorites_v1";
+  const SEARCH_PREF_DEFAULTS = {
+    filterRes: "all",
+    filterFeature: "all",
+    filterSize: "all",
+    filterSeeds: "all",
+    hideUnknownSeeds: false,
+    searchSort: "smart",
+  };
 
   const state = {
     data: null,
@@ -220,6 +231,7 @@
     customListId: "",
     playlistDialogMode: "",
     playlistPickerItem: null,
+    playlistPickerItems: [],
     savedPosByDeck: {
       featured: 0, // len >= 8 默认停在第 1 张 (index 0 -> 显示 1 / 8)
       mine: 0,
@@ -250,10 +262,10 @@
     suppressClickUntil: 0,
     query: "",
     searchFilledFromCard: false,
-    filterRes: "all",
-    filterFeature: "all",
-    filterSize: "all",
-    searchSort: "smart",
+    ...loadSearchPrefs(),
+    searchHistory: loadSearchHistory(),
+    searchFavorites: loadSearchFavorites(),
+    selectedSearchRids: new Set(),
     searching: false,
     searchResults: null,
     searchSeq: 0,
@@ -290,10 +302,131 @@
     xunleiDirsLoading: false,
     xunleiDirsError: "",
     xunleiDirsSeq: 0,
+    xunleiSelected: new Set(),
+    backgroundJobs: null,
+    backgroundJobsLoading: false,
+    backgroundJobsError: "",
+    prowlarrProbe: null,
     paletteCache: new Map(),
     fallbackPosterCache: new Map(),
     prefetchedPosters: new Set(),
   };
+
+  function loadStoredJson(key, fallback) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveStoredJson(key, value) {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // 本地存储被禁用时仅在本次会话保留
+    }
+  }
+
+  function loadSearchPrefs() {
+    const raw = loadStoredJson(SEARCH_PREF_STORAGE, {});
+    const prefs = { ...SEARCH_PREF_DEFAULTS };
+    if (raw && typeof raw === "object") {
+      if (["all", "2160", "1080"].includes(raw.filterRes)) prefs.filterRes = raw.filterRes;
+      if (["all", "hdr", "dolby", "subtitle"].includes(raw.filterFeature)) prefs.filterFeature = raw.filterFeature;
+      if (["all", "small", "medium", "large"].includes(raw.filterSize)) prefs.filterSize = raw.filterSize;
+      if (["all", "10", "30", "100"].includes(String(raw.filterSeeds))) prefs.filterSeeds = String(raw.filterSeeds);
+      if (["smart", "seeders", "size_desc", "size_asc", "newest"].includes(raw.searchSort)) prefs.searchSort = raw.searchSort;
+      prefs.hideUnknownSeeds = Boolean(raw.hideUnknownSeeds);
+    }
+    return prefs;
+  }
+
+  function saveSearchPrefs() {
+    saveStoredJson(SEARCH_PREF_STORAGE, {
+      filterRes: state.filterRes,
+      filterFeature: state.filterFeature,
+      filterSize: state.filterSize,
+      filterSeeds: state.filterSeeds,
+      hideUnknownSeeds: Boolean(state.hideUnknownSeeds),
+      searchSort: state.searchSort,
+    });
+  }
+
+  function loadSearchHistory() {
+    const raw = loadStoredJson(SEARCH_HISTORY_STORAGE, []);
+    return Array.isArray(raw)
+      ? raw.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim().slice(0, 100)).slice(0, 20)
+      : [];
+  }
+
+  function loadSearchFavorites() {
+    const raw = loadStoredJson(SEARCH_FAVORITES_STORAGE, []);
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item) => item && typeof item === "object" && String(item.query || "").trim())
+      .map((item) => ({
+        query: String(item.query).trim().slice(0, 100),
+        ...loadSearchPrefsFromValue(item),
+      }))
+      .slice(0, 20);
+  }
+
+  function loadSearchPrefsFromValue(raw) {
+    const prefs = { ...SEARCH_PREF_DEFAULTS };
+    if (["all", "2160", "1080"].includes(raw.filterRes)) prefs.filterRes = raw.filterRes;
+    if (["all", "hdr", "dolby", "subtitle"].includes(raw.filterFeature)) prefs.filterFeature = raw.filterFeature;
+    if (["all", "small", "medium", "large"].includes(raw.filterSize)) prefs.filterSize = raw.filterSize;
+    if (["all", "10", "30", "100"].includes(String(raw.filterSeeds))) prefs.filterSeeds = String(raw.filterSeeds);
+    if (["smart", "seeders", "size_desc", "size_asc", "newest"].includes(raw.searchSort)) prefs.searchSort = raw.searchSort;
+    prefs.hideUnknownSeeds = Boolean(raw.hideUnknownSeeds);
+    return prefs;
+  }
+
+  function recordSearchHistory(query) {
+    const value = String(query || "").trim();
+    if (!value) return;
+    state.searchHistory = [value, ...state.searchHistory.filter((item) => item !== value)].slice(0, 20);
+    saveStoredJson(SEARCH_HISTORY_STORAGE, state.searchHistory);
+  }
+
+  function searchCondition() {
+    return {
+      filterRes: state.filterRes,
+      filterFeature: state.filterFeature,
+      filterSize: state.filterSize,
+      filterSeeds: String(state.filterSeeds || "all"),
+      hideUnknownSeeds: Boolean(state.hideUnknownSeeds),
+      searchSort: state.searchSort,
+    };
+  }
+
+  function sameSearchCondition(a, b) {
+    return (
+      a.filterRes === b.filterRes &&
+      a.filterFeature === b.filterFeature &&
+      a.filterSize === b.filterSize &&
+      String(a.filterSeeds || "all") === String(b.filterSeeds || "all") &&
+      Boolean(a.hideUnknownSeeds) === Boolean(b.hideUnknownSeeds) &&
+      a.searchSort === b.searchSort
+    );
+  }
+
+  function currentSearchFavorite() {
+    const condition = searchCondition();
+    return {
+      query: String(state.query || "").trim(),
+      ...condition,
+    };
+  }
+
+  function searchFavoriteActive() {
+    const condition = searchCondition();
+    return state.searchFavorites.some(
+      (item) => item.query === state.query && sameSearchCondition(item, condition)
+    );
+  }
 
   function defaultDeckIndex(len) {
     if (len <= 0) return 0;
@@ -1914,21 +2047,32 @@
       .catch(() => {});
   }
 
+  function playlistPickerItems() {
+    if (Array.isArray(state.playlistPickerItems) && state.playlistPickerItems.length) {
+      return state.playlistPickerItems;
+    }
+    return state.playlistPickerItem ? [state.playlistPickerItem] : [];
+  }
+
   function renderPlaylistDialog() {
     if (!playlistDialog || !playlistDialogBody) return;
     const titleEl = $("#playlist-dialog-title", playlistDialog);
     const mode = state.playlistDialogMode || "manage";
+    const pickerItems = playlistPickerItems();
+    const batchPicker = mode === "picker" && pickerItems.length > 1;
+    const item = pickerItems[0] || null;
     if (titleEl) {
       titleEl.textContent =
         mode === "picker"
-          ? state.playlistPickerItem?.monitorDefault
+          ? batchPicker
+            ? `批量加入片单（${pickerItems.length} 部）`
+            : item?.monitorDefault
             ? "自动盯片"
             : "加入片单"
           : "管理我的片单";
     }
     const lists = customPlaylists();
     if (mode === "picker") {
-      const item = state.playlistPickerItem;
       if (!item) {
         playlistDialogBody.innerHTML = `<div class="empty-row">请选择要保存的影片。</div>`;
         return;
@@ -1949,8 +2093,15 @@
         .join("");
       playlistDialogBody.innerHTML = `
         <div class="playlist-picker-target">
-          <span class="playlist-picker-eyebrow">要加入片单的影片</span>
-          <strong>${esc(item.title)}${item.year ? `<span class="num">${esc(item.year)}</span>` : ""}</strong>
+          <span class="playlist-picker-eyebrow">${batchPicker ? `已选择 ${pickerItems.length} 部影片` : "要加入片单的影片"}</span>
+          ${
+            batchPicker
+              ? `<strong>${pickerItems
+                  .slice(0, 4)
+                  .map((entry) => esc(entry.title))
+                  .join("、")}${pickerItems.length > 4 ? ` 等 ${pickerItems.length} 部` : ""}</strong>`
+              : `<strong>${esc(item.title)}${item.year ? `<span class="num">${esc(item.year)}</span>` : ""}</strong>`
+          }
         </div>
         ${
           lists.length
@@ -1960,7 +2111,7 @@
         <div class="playlist-monitor-options">
           <label class="playlist-monitor-option">
             <input id="playlist-monitor-check" type="checkbox" ${item.anticipated || item.monitorDefault ? "checked" : ""} />
-            <span>加入后自动盯片<small>后台每 6 小时检查一次，发现片源会在片单中标记</small></span>
+            <span>加入后自动盯片<small>后台每 6 小时检查一次，发现片源会在片单中标记${batchPicker ? "；所选影片都会应用此设置" : ""}</small></span>
           </label>
           <label class="playlist-monitor-option">
             <input id="playlist-auto-download" type="checkbox" />
@@ -1982,7 +2133,7 @@
     const manageCards = lists
       .map((list) => {
         const entries = (list.items || [])
-          .map((entry) => {
+          .map((entry, entryIndex) => {
             const statusText =
               entry.status === "queued"
                 ? "已提交下载"
@@ -1996,6 +2147,26 @@
               <span class="playlist-manage-item">
                 <span class="playlist-item-title">${esc(entry.title)}${entry.year ? `<span class="num">${esc(entry.year)}</span>` : ""}</span>
                 ${statusText ? `<span class="badge ${statusClass}">${esc(statusText)}</span>` : ""}
+                <button
+                  type="button"
+                  class="playlist-order-btn"
+                  data-action="playlist-item-up"
+                  data-list-id="${esc(list.id)}"
+                  data-item-id="${esc(entry.id)}"
+                  aria-label="上移 ${esc(entry.title)}"
+                  title="上移"
+                  ${entryIndex === 0 ? "disabled" : ""}
+                >↑</button>
+                <button
+                  type="button"
+                  class="playlist-order-btn"
+                  data-action="playlist-item-down"
+                  data-list-id="${esc(list.id)}"
+                  data-item-id="${esc(entry.id)}"
+                  aria-label="下移 ${esc(entry.title)}"
+                  title="下移"
+                  ${entryIndex === (list.items || []).length - 1 ? "disabled" : ""}
+                >↓</button>
                 <button
                   type="button"
                   class="playlist-monitor-toggle ${entry.monitor ? "is-active" : ""}"
@@ -2051,6 +2222,12 @@
       .join("");
     playlistDialogBody.innerHTML = `
       <p class="playlist-manage-note">自建片单只保存在本机。一部影片可以同时加入多个片单，删除片单不会影响豆瓣或迅雷中的内容。</p>
+      <div class="playlist-transfer-row">
+        <button type="button" class="ghost btn-sm" data-action="playlist-export">导出全部片单</button>
+        <label class="ghost btn-sm" for="playlist-import-file">导入 JSON</label>
+        <input id="playlist-import-file" type="file" accept=".json,application/json" hidden />
+        <span class="help">导出包含片单和影片匹配规则，不包含任何账号令牌。</span>
+      </div>
       <form id="playlist-create-form" class="playlist-create-form">
         <label class="playlist-create-label" for="playlist-new-name">新建片单</label>
         <div class="input-row">
@@ -2063,7 +2240,7 @@
       </div>`;
   }
 
-  function openPlaylistDialog({ mode = "manage", item = null, focusCreate = false } = {}) {
+  function openPlaylistDialog({ mode = "manage", item = null, items = null, focusCreate = false } = {}) {
     if (!playlistDialog) return;
     if (state.data?.demo_mode) {
       showToast("演示模式不支持自建片单，部署到本机后即可使用");
@@ -2071,6 +2248,7 @@
     }
     state.playlistDialogMode = mode;
     state.playlistPickerItem = item;
+    state.playlistPickerItems = Array.isArray(items) ? items : [];
     renderPlaylistDialog();
     if (!playlistDialog.open) playlistDialog.showModal();
     if (focusCreate) {
@@ -2101,6 +2279,7 @@
     if (playlistDialog?.open) playlistDialog.close();
     state.playlistDialogMode = "";
     state.playlistPickerItem = null;
+    state.playlistPickerItems = [];
   }
 
   function rerenderAfterPlaylistChange() {
@@ -2142,8 +2321,8 @@
   }
 
   async function addPlaylistPickerItem(listId, btn) {
-    const item = state.playlistPickerItem;
-    if (!item || !listId) return;
+    const items = playlistPickerItems();
+    if (!items.length || !listId) return;
     const autoDownload = Boolean($("#playlist-auto-download")?.checked);
     const monitor = Boolean($("#playlist-monitor-check")?.checked || autoDownload);
     const oldText = btn?.textContent || "加入";
@@ -2152,22 +2331,36 @@
       btn.textContent = "加入中…";
     }
     try {
-      await api(`/api/playlists/${encodeURIComponent(listId)}/items`, {
-        method: "POST",
-        body: {
-          title: item.title,
-          year: item.year || null,
-          poster: item.poster || "",
-          query: item.query || item.title,
-          monitor,
-          auto_download: autoDownload,
-        },
-      });
+      let added = 0;
+      let failed = 0;
+      for (const item of items) {
+        try {
+          await api(`/api/playlists/${encodeURIComponent(listId)}/items`, {
+            method: "POST",
+            body: {
+              title: item.title,
+              year: item.year || null,
+              poster: item.poster || "",
+              query: item.query || item.title,
+              monitor,
+              auto_download: autoDownload,
+            },
+          });
+          added += 1;
+        } catch (err) {
+          failed += 1;
+          if (items.length === 1) throw err;
+        }
+      }
       await loadState({ silent: true });
       const target = customPlaylists().find((playlist) => playlist.id === listId);
       closePlaylistDialog();
       rerenderAfterPlaylistChange();
-      showToast(`已加入「${target?.name || "片单"}」`);
+      showToast(
+        failed
+          ? `已加入「${target?.name || "片单"}」${added} 部，${failed} 部未加入（可能已存在）`
+          : `已加入「${target?.name || "片单"}」${items.length > 1 ? `（${added} 部）` : ""}`
+      );
     } catch (err) {
       showToast(sanitizeUserErrorMessage(err, "加入片单失败"));
     } finally {
@@ -2188,7 +2381,7 @@
       return;
     }
     const mode = state.playlistDialogMode;
-    const item = state.playlistPickerItem;
+    const items = playlistPickerItems();
     const autoDownload = mode === "picker" && Boolean($("#playlist-auto-download")?.checked);
     const monitor = mode === "picker" && Boolean($("#playlist-monitor-check")?.checked || autoDownload);
     const oldText = btn.textContent;
@@ -2196,24 +2389,37 @@
     btn.textContent = mode === "picker" ? "创建并加入中…" : "创建中…";
     try {
       const created = await api("/api/playlists", { method: "POST", body: { name } });
-      if (mode === "picker" && item) {
-        await api(`/api/playlists/${encodeURIComponent(created.id)}/items`, {
-          method: "POST",
-          body: {
-            title: item.title,
-            year: item.year || null,
-            poster: item.poster || "",
-            query: item.query || item.title,
-            monitor,
-            auto_download: autoDownload,
-          },
-        });
+      let added = 0;
+      let failed = 0;
+      if (mode === "picker") {
+        for (const item of items) {
+          try {
+            await api(`/api/playlists/${encodeURIComponent(created.id)}/items`, {
+              method: "POST",
+              body: {
+                title: item.title,
+                year: item.year || null,
+                poster: item.poster || "",
+                query: item.query || item.title,
+                monitor,
+                auto_download: autoDownload,
+              },
+            });
+            added += 1;
+          } catch {
+            failed += 1;
+          }
+        }
       }
       await loadState({ silent: true });
       if (mode === "picker") {
         closePlaylistDialog();
         rerenderAfterPlaylistChange();
-        showToast(`已加入新建片单「${created.name}」`);
+        showToast(
+          failed
+            ? `已创建「${created.name}」，加入 ${added} 部，${failed} 部未加入`
+            : `已加入新建片单「${created.name}」${added > 1 ? `（${added} 部）` : ""}`
+        );
       } else {
         renderPlaylistDialog();
         rerenderAfterPlaylistChange();
@@ -2303,6 +2509,122 @@
       showToast(sanitizeUserErrorMessage(err, "更新盯片设置失败"));
       if (btn.isConnected) btn.disabled = false;
     }
+  }
+
+  async function moveCustomPlaylistItem(listId, itemId, direction, btn) {
+    const list = customPlaylists().find((item) => item.id === listId);
+    if (!list) return;
+    const ids = (list.items || []).map((item) => item.id);
+    const index = ids.indexOf(itemId);
+    const nextIndex = index + direction;
+    if (index < 0 || nextIndex < 0 || nextIndex >= ids.length) return;
+    [ids[index], ids[nextIndex]] = [ids[nextIndex], ids[index]];
+    if (btn) btn.disabled = true;
+    try {
+      await api(`/api/playlists/${encodeURIComponent(listId)}/order`, {
+        method: "POST",
+        body: { item_ids: ids },
+      });
+      await loadState({ silent: true });
+      renderPlaylistDialog();
+      rerenderAfterPlaylistChange();
+      showToast("片单顺序已更新");
+    } catch (err) {
+      showToast(sanitizeUserErrorMessage(err, "调整片单顺序失败"));
+      if (btn?.isConnected) btn.disabled = false;
+    }
+  }
+
+  function exportCustomPlaylistsJson() {
+    const playlists = customPlaylists().map((list) => ({
+      name: list.name,
+      items: (list.items || []).map((item) => ({
+        title: item.title,
+        year: item.year || null,
+        poster: item.poster || "",
+        query: item.query || item.title,
+        monitor: Boolean(item.monitor),
+        auto_download: Boolean(item.auto_download),
+      })),
+    }));
+    const payload = {
+      version: 1,
+      exported_at: new Date().toISOString(),
+      playlists,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    link.href = url;
+    link.download = `x-cue-playlists-${stamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`已导出 ${playlists.length} 个片单`);
+  }
+
+  async function importCustomPlaylistsFile(file) {
+    if (!file) return;
+    let data;
+    try {
+      data = JSON.parse(await file.text());
+    } catch {
+      showToast("导入文件不是有效的 JSON");
+      return;
+    }
+    const source = Array.isArray(data) ? data : Array.isArray(data?.playlists) ? data.playlists : [];
+    if (!source.length) {
+      showToast("导入文件中没有片单");
+      return;
+    }
+    const listMap = new Map(
+      customPlaylists().map((list) => [String(list.name || "").toLocaleLowerCase(), list])
+    );
+    let created = 0;
+    let added = 0;
+    let skipped = 0;
+    for (const entry of source.slice(0, 50)) {
+      const name = String(entry?.name || "").trim().slice(0, 40);
+      if (!name) continue;
+      const key = name.toLocaleLowerCase();
+      let target = listMap.get(key);
+      if (!target) {
+        try {
+          target = await api("/api/playlists", { method: "POST", body: { name } });
+          listMap.set(key, target);
+          created += 1;
+        } catch {
+          skipped += 1;
+          continue;
+        }
+      }
+      for (const item of (Array.isArray(entry?.items) ? entry.items : []).slice(0, 500)) {
+        const title = String(item?.title || "").trim().slice(0, 200);
+        if (!title) continue;
+        try {
+          await api(`/api/playlists/${encodeURIComponent(target.id)}/items`, {
+            method: "POST",
+            body: {
+              title,
+              year: item?.year || null,
+              poster: String(item?.poster || "").slice(0, 512),
+              query: String(item?.query || title).slice(0, 200),
+              monitor: Boolean(item?.monitor),
+              auto_download: Boolean(item?.auto_download),
+            },
+          });
+          added += 1;
+        } catch {
+          skipped += 1;
+        }
+      }
+    }
+    await loadState({ silent: true });
+    renderPlaylistDialog();
+    rerenderAfterPlaylistChange();
+    showToast(`导入完成：新建 ${created} 个片单，加入 ${added} 部${skipped ? `，跳过 ${skipped} 项` : ""}`);
   }
 
   function featuredPosterForTitle(title) {
@@ -4195,6 +4517,10 @@
       if (state.filterSize === "small" && !(size > 0 && size <= 4 * 1024 ** 3)) return false;
       if (state.filterSize === "medium" && !(size > 4 * 1024 ** 3 && size <= 15 * 1024 ** 3)) return false;
       if (state.filterSize === "large" && !(size > 15 * 1024 ** 3)) return false;
+      const seeders = knownCount(it.seeders);
+      const minSeeders = state.filterSeeds === "all" ? 0 : Number(state.filterSeeds) || 0;
+      if (minSeeders > 0 && (seeders === null || seeders < minSeeders)) return false;
+      if (state.hideUnknownSeeds && seeders === null) return false;
       return true;
     });
     return { deduped: sorted, filtered };
@@ -4240,6 +4566,82 @@
     } finally {
       missing.forEach((hash) => state.torrentStatsPending.delete(hash));
     }
+  }
+
+  function searchFavoriteSummary(item) {
+    const parts = [];
+    if (item.filterRes === "2160") parts.push("4K");
+    if (item.filterRes === "1080") parts.push("1080P");
+    if (item.filterFeature === "hdr") parts.push("HDR");
+    if (item.filterFeature === "dolby") parts.push("杜比视界");
+    if (item.filterFeature === "subtitle") parts.push("中文字幕");
+    if (item.filterSize === "small") parts.push("≤4GB");
+    if (item.filterSize === "medium") parts.push("4–15GB");
+    if (item.filterSize === "large") parts.push(">15GB");
+    if (item.filterSeeds !== "all") parts.push(`做种≥${item.filterSeeds}`);
+    if (item.hideUnknownSeeds) parts.push("隐藏做种未知");
+    if (item.searchSort === "seeders") parts.push("做种优先");
+    if (item.searchSort === "size_desc") parts.push("体积降序");
+    if (item.searchSort === "size_asc") parts.push("体积升序");
+    if (item.searchSort === "newest") parts.push("最新发布");
+    return parts.join(" · ") || "默认筛选";
+  }
+
+  function renderSearchSavedRowsHtml() {
+    const history = state.searchHistory || [];
+    const favorites = state.searchFavorites || [];
+    let html = "";
+    if (history.length) {
+      html += `
+        <div class="search-filter-row search-saved-row">
+          <span class="search-filter-label">历史</span>
+          ${history
+            .map(
+              (query) =>
+                `<button type="button" class="filter-chip" data-action="search-history" data-query="${esc(query)}" title="${esc(query)}">${esc(query)}</button>`
+            )
+            .join("")}
+          <button type="button" class="text-link muted search-saved-clear" data-action="search-history-clear">清空历史</button>
+        </div>`;
+    }
+    if (favorites.length) {
+      html += `
+        <div class="search-filter-row search-saved-row">
+          <span class="search-filter-label">收藏</span>
+          ${favorites
+            .map(
+              (item, index) => `
+                <span class="search-favorite-chip">
+                  <button type="button" class="filter-chip" data-action="search-favorite-apply" data-index="${index}" title="${esc(searchFavoriteSummary(item))}">★ ${esc(item.query)}</button>
+                  <button type="button" class="search-favorite-remove" data-action="search-favorite-remove" data-index="${index}" aria-label="移除收藏条件" title="移除">×</button>
+                </span>`
+            )
+            .join("")}
+          <button type="button" class="text-link muted search-saved-clear" data-action="search-favorites-clear">清空收藏</button>
+        </div>`;
+    }
+    return html;
+  }
+
+  function renderSearchBatchBarHtml(filtered) {
+    if (!filtered.length) return "";
+    const selected = filtered.filter((item) => state.selectedSearchRids.has(item.id));
+    const allSelected = selected.length === filtered.length;
+    return `
+      <div class="search-batch-bar">
+        <label class="search-batch-check">
+          <input type="checkbox" data-search-select-all ${allSelected ? "checked" : ""} />
+          <span>全选</span>
+        </label>
+        <span class="help">已选 ${selected.length} 条</span>
+        <button type="button" class="ghost btn-sm" data-action="search-batch-copy" ${selected.length ? "" : "disabled"}>复制选中磁力</button>
+        <button type="button" class="ghost btn-sm" data-action="search-batch-playlist" ${selected.length ? "" : "disabled"}>批量存片单</button>
+        ${
+          selected.length
+            ? `<button type="button" class="text-link muted" data-action="search-batch-clear">取消选择</button>`
+            : ""
+        }
+      </div>`;
   }
 
   function renderSearchDrawerHtml(animateRows = false) {
@@ -4357,6 +4759,9 @@
         const displayTitle = formatSearchDisplayTitle(it);
         return `
           <li class="row-item" data-row-rid="${esc(it.id)}">
+            <label class="search-select-box" title="选择此片源">
+              <input type="checkbox" data-search-select="${esc(it.id)}" ${state.selectedSearchRids.has(it.id) ? "checked" : ""} aria-label="选择 ${esc(displayTitle)}" />
+            </label>
             <div class="row-main">
               <div class="row-title">${esc(displayTitle)}</div>
               <div class="row-sub">${badges.join("")}</div>
@@ -4374,7 +4779,11 @@
 
     let emptyHtml = "";
     const hasActiveFilters =
-      state.filterRes !== "all" || state.filterFeature !== "all" || state.filterSize !== "all";
+      state.filterRes !== "all" ||
+      state.filterFeature !== "all" ||
+      state.filterSize !== "all" ||
+      state.filterSeeds !== "all" ||
+      state.hideUnknownSeeds;
     if (!rows) {
       if (errors.length > 0 && deduped.length === 0) {
         emptyHtml = `<div class="empty-row"><span>暂时无法获取片源，请稍后重试。</span><div class="empty-actions"><button type="button" class="ghost btn-sm" data-action="retry-search">重新搜索</button><button type="button" class="primary btn-sm" data-action="search-monitor">自动盯片</button></div></div>`;
@@ -4415,13 +4824,16 @@
             <button type="button" class="${state.filterRes === "1080" ? "active" : ""}" data-action="filter-res" data-res="1080">1080P</button>
           </div>
           <button type="button" class="ghost btn-sm" data-action="search-monitor" title="加入自建片单并自动盯片">自动盯片</button>
+          <button type="button" class="ghost btn-sm" data-action="search-favorite-toggle" title="收藏当前关键词、筛选和排序">${searchFavoriteActive() ? "★ 已收藏条件" : "☆ 收藏条件"}</button>
           <button type="button" class="ghost btn-sm" data-action="search-best" ${bestItem ? "" : "disabled"} title="按当前筛选与排序自动选择最佳片源">★ 一键最佳</button>
         </div>
         <button type="button" class="icon-close" data-action="close-drawer" aria-label="关闭">×</button>
       </div>
       <div class="drawer-body">
         ${errBanner}
+        ${renderSearchBatchBarHtml(filtered)}
         <div class="search-filter-panel">
+          ${renderSearchSavedRowsHtml()}
           <div class="search-filter-row">
             <span class="search-filter-label">特性</span>
             ${[
@@ -4450,6 +4862,21 @@
                   `<button type="button" class="filter-chip ${state.filterSize === value ? "active" : ""}" data-action="filter-size" data-size="${value}">${label}</button>`
               )
               .join("")}
+          </div>
+          <div class="search-filter-row">
+            <span class="search-filter-label">做种</span>
+            ${[
+              ["all", "全部"],
+              ["10", "≥ 10"],
+              ["30", "≥ 30"],
+              ["100", "≥ 100"],
+            ]
+              .map(
+                ([value, label]) =>
+                  `<button type="button" class="filter-chip ${String(state.filterSeeds) === value ? "active" : ""}" data-action="filter-seeds" data-seeds="${value}">${label}</button>`
+              )
+              .join("")}
+            <button type="button" class="filter-chip ${state.hideUnknownSeeds ? "active" : ""}" data-action="toggle-seed-unknown">隐藏做种未知</button>
           </div>
           <div class="search-filter-row">
             <span class="search-filter-label">排序</span>
@@ -4546,6 +4973,7 @@
   async function loadXunleiRemoteTasks({ silent = false } = {}) {
     if (!state.data || state.data.demo_mode) return;
     const seq = ++state.xunleiTasksSeq;
+    state.xunleiSelected.clear();
     if (!silent) {
       state.xunleiTasksLoading = true;
       state.xunleiTasksError = "";
@@ -4647,6 +5075,9 @@
             : "";
         return `
           <li class="row-item">
+            <label class="xunlei-task-check" title="选择此任务">
+              <input type="checkbox" data-xunlei-select="${esc(t.id)}" ${state.xunleiSelected.has(t.id) ? "checked" : ""} aria-label="选择迅雷任务 ${esc(t.name || "未命名任务")}" />
+            </label>
             <div class="row-main">
               <div class="row-title">${esc(t.name || "未命名任务")}</div>
               <div class="row-sub">
@@ -4732,13 +5163,21 @@
       }
     } else if (isRemote) {
       const remoteRows = renderXunleiRemoteRowsHtml();
+      const visibleIds = new Set((state.xunleiTasks || []).map((task) => task.id));
+      const selectedCount = [...state.xunleiSelected].filter((id) => visibleIds.has(id)).length;
+      const allSelected =
+        visibleIds.size > 0 && [...visibleIds].every((id) => state.xunleiSelected.has(id));
       const errorHtml = state.xunleiTasksError
         ? `<div class="help error">${esc(state.xunleiTasksError)}</div>`
         : "";
       const refreshBar = `
         <div class="sheet-filter-top" style="margin-bottom:10px;">
-          <span class="help">来自 NAS 官方迅雷客户端 · 当前客户端不支持远程暂停/继续</span>
-          <button type="button" class="text-link" data-action="xunlei-tasks-refresh">刷新</button>
+          <span class="help">来自 NAS 官方迅雷客户端 · 当前客户端不支持远程暂停/继续，可批量删除</span>
+          <div class="row-actions">
+            <button type="button" class="text-link muted" data-action="xunlei-select-all">${allSelected ? "取消全选" : "全选"}</button>
+            <button type="button" class="text-link danger" data-action="xunlei-batch-delete" ${selectedCount ? "" : "disabled"}>删除选中${selectedCount ? ` (${selectedCount})` : ""}</button>
+            <button type="button" class="text-link" data-action="xunlei-tasks-refresh">刷新</button>
+          </div>
         </div>
       `;
       if (state.xunleiTasksLoading && !remoteRows) {
@@ -4799,9 +5238,30 @@
         })
         .join("");
 
-      bodyHtml = taskRows
-        ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${taskRows}</ul>`
-        : `<div class="empty-row">暂无迅雷下载记录；搜到影片点“存迅雷”后会出现在这里。</div>`;
+      const localQueued = tasks.filter((task) => task.status === "queued").length;
+      const localFailed = tasks.filter((task) => task.status === "failed").length;
+      const localDownloading = tasks.filter((task) => task.status === "downloading").length;
+      const taskBar = `
+        <div class="sheet-filter-top" style="margin-bottom:10px;">
+          <span class="help">排队 ${localQueued} · 下载中 ${localDownloading} · 失败 ${localFailed} · 共 ${tasks.length} 条</span>
+          <div class="row-actions">
+            ${
+              localFailed
+                ? `<button type="button" class="text-link" data-action="tasks-retry-failed">重试失败 (${localFailed})</button>`
+                : ""
+            }
+            ${
+              localQueued
+                ? `<button type="button" class="text-link danger" data-action="tasks-cancel-queued">取消全部排队 (${localQueued})</button>`
+                : ""
+            }
+          </div>
+        </div>`;
+      bodyHtml = `${taskBar}${
+        taskRows
+          ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${taskRows}</ul>`
+          : `<div class="empty-row">暂无迅雷下载记录；搜到影片点“存迅雷”后会出现在这里。</div>`
+      }`;
     }
 
     const headerTitle = isXunleiMode ? "我的片单与任务" : "我的想看片单";
@@ -5228,6 +5688,9 @@
     if (state.settingsMode === "xunlei" && (state.data.connections || []).some((c) => c.kind === "xunlei")) {
       loadXunleiDownloadDirs();
     }
+    if (!state.data.demo_mode) {
+      loadBackgroundJobs({ silent: Boolean(state.backgroundJobs) });
+    }
     if (focusDouban) {
       const inp = $("#settings-douban-input");
       if (inp) inp.focus();
@@ -5306,6 +5769,168 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         btn.disabled = false;
         btn.textContent = oldText;
       }
+    }
+  }
+
+  function renderProwlarrSectionHtml(d) {
+    const conn = (d.connections || []).find((item) => item.kind === "prowlarr");
+    const probe =
+      state.prowlarrProbe && (!conn || state.prowlarrProbe.connection_id === conn.id)
+        ? state.prowlarrProbe
+        : null;
+    const statusHtml = probe
+      ? `<div class="prowlarr-status is-ready">
+          <strong>已连上 Prowlarr，启用索引器 ${Number(probe.enabled_indexers) || 0}/${Number(probe.total_indexers) || 0}</strong>
+          ${(probe.indexers || []).length ? `<span>${esc((probe.indexers || []).join("、"))}${probe.total_indexers > (probe.indexers || []).length ? " 等" : ""}</span>` : ""}
+        </div>`
+      : conn
+        ? `<div class="prowlarr-status">
+            <strong>已保存连接「${esc(conn.name)}」</strong>
+            <span>填写地址后可再次测试并更新；API Key 已加密保存，不会回显。</span>
+          </div>`
+        : `<div class="prowlarr-status">
+            <strong>尚未接入 Prowlarr</strong>
+            <span>接入后搜索结果会带出当前做种和下载中人数，可直接配合下方做种筛选使用。</span>
+          </div>`;
+    return `
+      <section class="setting-group prowlarr-setup">
+        <div class="setting-head">
+          <h3 class="setting-title">Prowlarr 一键接入</h3>
+          <span class="badge ${conn ? "ok" : ""}">${conn ? "已配置" : "未配置"}</span>
+        </div>
+        <p class="step-desc" style="margin-top:0;">适合已有自建 Prowlarr 的用户。填写根地址和 API Key，点一次按钮即可完成<strong>连接测试 + 保存</strong>，并读取已启用的索引器数量。</p>
+        <form id="prowlarr-connect-form" class="stack">
+          <label class="field-label" for="prowlarr-url">Prowlarr 地址</label>
+          <input id="prowlarr-url" class="input" type="url" required value="${esc(conn?.config?.url || "")}" placeholder="http://192.168.1.2:9696" autocomplete="off" />
+          <label class="field-label" for="prowlarr-token">API Key</label>
+          <input id="prowlarr-token" class="input" type="password" placeholder="${conn ? "已保存 API Key，留空则沿用现有 Key" : "Prowlarr → Settings → General → API Key"}" autocomplete="new-password" />
+          <label class="field-label" for="prowlarr-name">连接名称</label>
+          <input id="prowlarr-name" class="input" type="text" maxlength="100" value="${esc(conn?.name || "Prowlarr")}" placeholder="我的 Prowlarr" autocomplete="off" />
+          <div class="btn-row">
+            <button type="submit" class="primary btn-sm">${conn ? "重新测试并保存" : "一键测试并接入"}</button>
+            <span class="help">Prowlarr 自建地址可使用局域网 HTTP。</span>
+          </div>
+        </form>
+        <div id="prowlarr-status">${statusHtml}</div>
+      </section>`;
+  }
+
+  function renderBackgroundJobsHtml() {
+    const jobs = state.backgroundJobs;
+    if (!jobs) {
+      if (state.backgroundJobsError) {
+        return `<div class="empty-row">${esc(state.backgroundJobsError)}</div>`;
+      }
+      return `<div class="empty-row">${state.backgroundJobsLoading ? "正在读取后台任务与补全队列…" : "尚未读取后台状态"}</div>`;
+    }
+    const loc = jobs.localization || {};
+    const taskCounts = jobs.tasks?.counts || {};
+    const total = Number(loc.total) || 0;
+    const pending = Number(loc.pending) || 0;
+    const failed = Number(loc.failed) || 0;
+    const completed = Math.max(0, total - pending);
+    const progress = total ? Math.max(0, Math.min(100, Math.round((completed / total) * 100))) : 0;
+    const worker = jobs.worker || {};
+    const monitors = jobs.monitors || {};
+    const mikan = jobs.mikan || {};
+    const failedItems = (loc.failed_items || [])
+      .map(
+        (item) =>
+          `<li><span>${esc(item.title || "未命名影片")}</span><small>${esc(item.error || "补全失败")}</small></li>`
+      )
+      .join("");
+    const pendingItems = (loc.pending_items || [])
+      .map((item) => `<li><span>${esc(item.title || "未命名影片")}</span><small>${esc(item.source || "")}</small></li>`)
+      .join("");
+    const monitorItems = (monitors.items || [])
+      .map(
+        (item) =>
+          `<li><span>${esc(item.title || "未命名影片")}</span><small>${esc(
+            item.last_error || (item.status === "ready" ? "已找到片源" : item.status === "queued" ? "已提交下载" : "持续盯片中")
+          )}</small></li>`
+      )
+      .join("");
+    return `
+      <div class="bg-jobs-grid">
+        <article class="bg-job-card">
+          <div class="bg-job-head"><strong>后台工作线程</strong><span class="badge ${worker.enabled ? "ok" : "warn"}">${worker.enabled ? "运行中" : "未启用"}</span></div>
+          <div class="bg-job-metrics">
+            <div><b>${worker.last_tick ? esc(formatRelativeTime(worker.last_tick)) : "尚未执行"}</b><span>最近一轮</span></div>
+          </div>
+          ${worker.message ? `<p class="help error">${esc(worker.message)}</p>` : `<p class="help">下载、Mikan 追番与片单盯片都在这一线程中排队执行。</p>`}
+        </article>
+        <article class="bg-job-card">
+          <div class="bg-job-head"><strong>下载任务</strong><span class="help">共 ${Number(jobs.tasks?.total) || 0} 条</span></div>
+          <div class="bg-job-metrics">
+            <div><b>${Number(taskCounts.queued) || 0}</b><span>排队</span></div>
+            <div><b>${Number(taskCounts.downloading) || 0}</b><span>下载中</span></div>
+            <div><b>${Number(taskCounts.completed) || 0}</b><span>已完成</span></div>
+            <div><b>${Number(taskCounts.failed) || 0}</b><span>失败</span></div>
+          </div>
+        </article>
+        <article class="bg-job-card">
+          <div class="bg-job-head"><strong>自建片单盯片</strong><span class="help">${Number(monitors.total) || 0} 部</span></div>
+          <div class="bg-job-metrics">
+            <div><b>${Number(monitors.counts?.waiting) || 0}</b><span>等待中</span></div>
+            <div><b>${Number(monitors.counts?.ready) || 0}</b><span>已发现</span></div>
+            <div><b>${Number(monitors.counts?.queued) || 0}</b><span>已提交</span></div>
+          </div>
+          ${monitorItems ? `<ul class="bg-job-list">${monitorItems}</ul>` : `<p class="help">暂无盯片中的自建片单影片。</p>`}
+        </article>
+        <article class="bg-job-card">
+          <div class="bg-job-head"><strong>Mikan 追番</strong><span class="help">${Number(mikan.enabled) || 0}/${Number(mikan.total) || 0} 已启用</span></div>
+          <div class="bg-job-metrics">
+            <div><b>${Number(mikan.errors) || 0}</b><span>异常订阅</span></div>
+            <div><b>${mikan.poll_interval ? Math.round(Number(mikan.poll_interval) / 60) + " 分钟" : "—"}</b><span>检查间隔</span></div>
+            <div><b>${mikan.last_poll ? esc(formatRelativeTime(mikan.last_poll)) : "尚未"}</b><span>上次轮询</span></div>
+          </div>
+        </article>
+        <article class="bg-job-card bg-job-card-wide">
+          <div class="bg-job-head"><strong>豆瓣 / TMDB 本地化队列</strong><span class="badge ${loc.tmdb_configured ? "blue" : ""}">${loc.tmdb_configured ? "TMDB 已配置" : "仅公开资料补全"}</span></div>
+          <div class="bg-progress-row"><progress max="100" value="${progress}"></progress><span>${completed}/${total} 已完成 · ${progress}%</span></div>
+          <div class="bg-job-metrics">
+            <div><b>${pending}</b><span>待补全</span></div>
+            <div><b>${Number(loc.queued) || 0}</b><span>排队中</span></div>
+            <div><b>${failed}</b><span>失败</span></div>
+            <div><b>${Number(loc.zh_titles) || 0}</b><span>中文标题</span></div>
+            <div><b>${Number(loc.zh_overviews) || 0}</b><span>中文简介</span></div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="ghost btn-sm" data-action="background-refresh">刷新状态</button>
+            <button type="button" class="ghost btn-sm" data-action="localization-retry" data-mode="failed" ${failed || pending ? "" : "disabled"}>重试失败项${failed ? ` (${failed})` : ""}</button>
+            <button type="button" class="ghost btn-sm" data-action="localization-retry" data-mode="pending" ${pending ? "" : "disabled"}>重新补全待处理${pending ? ` (${pending})` : ""}</button>
+            <span class="help">${loc.running ? "后台补全正在运行…" : loc.background_finished_at ? `上一轮完成于 ${esc(formatRelativeTime(loc.background_finished_at))}` : "等待后台补全"}</span>
+          </div>
+          ${failedItems ? `<div class="bg-job-subhead">失败原因</div><ul class="bg-job-list">${failedItems}</ul>` : ""}
+          ${pendingItems ? `<div class="bg-job-subhead">接下来处理</div><ul class="bg-job-list">${pendingItems}</ul>` : ""}
+        </article>
+      </div>`;
+  }
+
+  function updateBackgroundJobsPanel() {
+    const slot = $("#background-jobs-slot");
+    if (slot) slot.innerHTML = renderBackgroundJobsHtml();
+  }
+
+  async function loadBackgroundJobs({ silent = false } = {}) {
+    if (!state.data || state.data.demo_mode) return;
+    if (state.backgroundJobsLoading) return;
+    state.backgroundJobsLoading = true;
+    if (!silent) state.backgroundJobsError = "";
+    if (!silent) updateBackgroundJobsPanel();
+    try {
+      const jobs = await api("/api/cue/background");
+      if (jobs && typeof jobs === "object") {
+        state.backgroundJobs = jobs;
+        state.backgroundJobsError = "";
+      }
+    } catch (err) {
+      if (!state.backgroundJobs) {
+        state.backgroundJobsError = sanitizeUserErrorMessage(err, "读取后台任务失败");
+      }
+    } finally {
+      state.backgroundJobsLoading = false;
+      updateBackgroundJobsPanel();
     }
   }
 
@@ -5594,6 +6219,8 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           </form>
         </section>
 
+        ${renderProwlarrSectionHtml(d)}
+
         ${
           d.shortcut_available
             ? (() => {
@@ -5665,6 +6292,17 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
                 : ""
             }
           </form>
+        </section>
+
+        <section class="setting-group" id="background-jobs-section">
+          <div class="setting-head">
+            <h3 class="setting-title">后台任务与本地化队列</h3>
+            <span class="badge ${state.backgroundJobs?.localization?.running ? "blue" : ""}">${
+              state.backgroundJobs?.localization?.running ? "补全中" : "队列快照"
+            }</span>
+          </div>
+          <p class="step-desc" style="margin-top:0;">展示下载任务、自建片单盯片、Mikan 追番和豆瓣 / TMDB 中文资料补全的实时队列。之前长期停在“待补全”的条目，可以在这里重新排队。</p>
+          <div id="background-jobs-slot">${renderBackgroundJobsHtml()}</div>
         </section>
 
         <details class="advanced-drawer" ${openAdvanced ? "open" : ""}>
@@ -5890,9 +6528,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     const seq = ++state.searchSeq;
     state.query = q;
     state.searching = true;
-    state.filterRes = "all";
-    state.filterFeature = "all";
-    state.filterSize = "all";
+    state.selectedSearchRids.clear();
     openSearchDrawer(false);
 
     try {
@@ -5912,6 +6548,7 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       state.searchAbort = null;
       state.searching = false;
       state.searchResults = res;
+      recordSearchHistory(q);
       for (const it of res?.items || []) {
         if (it?.magnet && String(it.magnet).startsWith("magnet:?")) {
           if (it.id) setCachedMagnet(it.id, it.magnet);
@@ -5979,6 +6616,79 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         btn.textContent = oldText;
       }
     }
+  }
+
+  async function copySelectedSearchMagnets(btn) {
+    const { filtered } = getProcessedSearchItems();
+    const picked = filtered
+      .filter((item) => state.selectedSearchRids.has(item.id))
+      .slice(0, 30);
+    if (!picked.length) {
+      showToast("请先选择要复制的片源");
+      return;
+    }
+    const oldText = btn?.textContent || "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "解析中…";
+    }
+    try {
+      const magnets = [];
+      let failed = 0;
+      for (const item of picked) {
+        try {
+          const magnet = await resolveResourceMagnet(item.id);
+          if (magnet && magnet.startsWith("magnet:?")) magnets.push(magnet);
+          else failed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (!magnets.length) {
+        showToast("所选片源暂未解析到可用磁力");
+        return;
+      }
+      copySyncNow(
+        magnets.join("\n"),
+        failed ? `已复制 ${magnets.length} 条磁力，${failed} 条解析失败` : `已复制 ${magnets.length} 条磁力`
+      );
+    } finally {
+      if (btn?.isConnected) {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+  }
+
+  function openSearchBatchPicker() {
+    const { filtered } = getProcessedSearchItems();
+    const picked = filtered.filter((item) => state.selectedSearchRids.has(item.id));
+    if (!picked.length) {
+      showToast("请先选择要存入片单的片源");
+      return;
+    }
+    const seen = new Set();
+    const items = [];
+    for (const entry of picked) {
+      const title = cleanMovieTitle(entry.title || state.query);
+      const year = entry.year || null;
+      const key = `${title}|${year || ""}`;
+      if (!title || seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        title,
+        year,
+        poster: "",
+        query: title,
+        anticipated: false,
+        monitorDefault: false,
+      });
+    }
+    if (!items.length) {
+      showToast("所选片源没有可加入片单的片名");
+      return;
+    }
+    openPlaylistDialog({ mode: "picker", items });
   }
 
   function setCachedMagnet(rid, magnet) {
@@ -6574,6 +7284,12 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
       } else if (action === "playlist-add") {
         const list = customPlaylists()[Number(btn.dataset.listIndex)];
         if (list) await addPlaylistPickerItem(list.id, btn);
+      } else if (action === "playlist-item-up") {
+        await moveCustomPlaylistItem(btn.dataset.listId || "", btn.dataset.itemId || "", -1, btn);
+      } else if (action === "playlist-item-down") {
+        await moveCustomPlaylistItem(btn.dataset.listId || "", btn.dataset.itemId || "", 1, btn);
+      } else if (action === "playlist-export") {
+        exportCustomPlaylistsJson();
       } else if (action === "playlist-monitor") {
         await setCustomPlaylistMonitor(
           btn.dataset.listId || "",
@@ -6936,38 +7652,148 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         copySyncNow(txt, label, btn);
       } else if (action === "copy-diag") {
         copyDiagnosticsSync(btn);
+      } else if (action === "background-refresh") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await loadBackgroundJobs();
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "localization-retry") {
+        if (btn.disabled) return;
+        const mode = btn.dataset.mode === "pending" ? "pending" : "failed";
+        const oldText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "重新排队中…";
+        try {
+          const result = await api("/api/cue/localization/retry", {
+            method: "POST",
+            body: { mode },
+          });
+          await loadBackgroundJobs({ silent: true });
+          showToast(
+            result?.cleared
+              ? `已重新排队 ${result.cleared} 条本地化任务`
+              : mode === "failed"
+                ? "当前没有失败条目"
+                : "当前没有待补全条目"
+          );
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "重新排队失败"));
+          if (btn.isConnected) btn.textContent = oldText;
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "filter-res") {
         state.filterRes = btn.dataset.res;
+        saveSearchPrefs();
         if (state.drawerMode === "search") {
           drawerContent.innerHTML = renderSearchDrawerHtml(true);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
       } else if (action === "filter-feature") {
         state.filterFeature = btn.dataset.feature || "all";
+        saveSearchPrefs();
         if (state.drawerMode === "search") {
           drawerContent.innerHTML = renderSearchDrawerHtml(false);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
       } else if (action === "filter-size") {
         state.filterSize = btn.dataset.size || "all";
+        saveSearchPrefs();
+        if (state.drawerMode === "search") {
+          drawerContent.innerHTML = renderSearchDrawerHtml(false);
+          prewarmVisibleSearchMagnets(state.searchSeq);
+        }
+      } else if (action === "filter-seeds") {
+        state.filterSeeds = String(btn.dataset.seeds || "all");
+        saveSearchPrefs();
+        if (state.drawerMode === "search") {
+          drawerContent.innerHTML = renderSearchDrawerHtml(false);
+          prewarmVisibleSearchMagnets(state.searchSeq);
+        }
+      } else if (action === "toggle-seed-unknown") {
+        state.hideUnknownSeeds = !state.hideUnknownSeeds;
+        saveSearchPrefs();
         if (state.drawerMode === "search") {
           drawerContent.innerHTML = renderSearchDrawerHtml(false);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
       } else if (action === "search-sort") {
         state.searchSort = btn.dataset.sort || "smart";
+        saveSearchPrefs();
         if (state.drawerMode === "search") {
           drawerContent.innerHTML = renderSearchDrawerHtml(false);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
       } else if (action === "search-clear-filters") {
-        state.filterRes = "all";
-        state.filterFeature = "all";
-        state.filterSize = "all";
+        Object.assign(state, SEARCH_PREF_DEFAULTS);
+        saveSearchPrefs();
         if (state.drawerMode === "search") {
           drawerContent.innerHTML = renderSearchDrawerHtml(false);
           prewarmVisibleSearchMagnets(state.searchSeq);
         }
+      } else if (action === "search-history") {
+        const query = btn.dataset.query || "";
+        if (!query) return;
+        if (searchInput) searchInput.value = query;
+        state.searchFilledFromCard = true;
+        syncSearchInputDecor();
+        await runSearch(query);
+      } else if (action === "search-history-clear") {
+        state.searchHistory = [];
+        saveStoredJson(SEARCH_HISTORY_STORAGE, []);
+        if (state.drawerMode === "search") drawerContent.innerHTML = renderSearchDrawerHtml(false);
+      } else if (action === "search-favorites-clear") {
+        state.searchFavorites = [];
+        saveStoredJson(SEARCH_FAVORITES_STORAGE, []);
+        if (state.drawerMode === "search") drawerContent.innerHTML = renderSearchDrawerHtml(false);
+      } else if (action === "search-favorite-remove") {
+        const index = Number(btn.dataset.index);
+        if (!Number.isInteger(index)) return;
+        state.searchFavorites.splice(index, 1);
+        saveStoredJson(SEARCH_FAVORITES_STORAGE, state.searchFavorites);
+        if (state.drawerMode === "search") drawerContent.innerHTML = renderSearchDrawerHtml(false);
+      } else if (action === "search-favorite-apply") {
+        const index = Number(btn.dataset.index);
+        const favorite = state.searchFavorites[index];
+        if (!favorite) return;
+        state.filterRes = favorite.filterRes;
+        state.filterFeature = favorite.filterFeature;
+        state.filterSize = favorite.filterSize;
+        state.filterSeeds = String(favorite.filterSeeds || "all");
+        state.hideUnknownSeeds = Boolean(favorite.hideUnknownSeeds);
+        state.searchSort = favorite.searchSort;
+        saveSearchPrefs();
+        if (searchInput) searchInput.value = favorite.query;
+        state.searchFilledFromCard = true;
+        syncSearchInputDecor();
+        await runSearch(favorite.query);
+      } else if (action === "search-favorite-toggle") {
+        const query = String(state.query || "").trim();
+        if (!query) return;
+        const condition = searchCondition();
+        const index = state.searchFavorites.findIndex(
+          (item) => item.query === query && sameSearchCondition(item, condition)
+        );
+        if (index >= 0) {
+          state.searchFavorites.splice(index, 1);
+          showToast("已移除当前条件收藏");
+        } else {
+          state.searchFavorites.unshift({ query, ...condition });
+          state.searchFavorites = state.searchFavorites.slice(0, 20);
+          showToast("已收藏当前关键词、筛选和排序");
+        }
+        saveStoredJson(SEARCH_FAVORITES_STORAGE, state.searchFavorites);
+        if (state.drawerMode === "search") drawerContent.innerHTML = renderSearchDrawerHtml(false);
+      } else if (action === "search-batch-clear") {
+        state.selectedSearchRids.clear();
+        if (state.drawerMode === "search") drawerContent.innerHTML = renderSearchDrawerHtml(false);
+      } else if (action === "search-batch-copy") {
+        await copySelectedSearchMagnets(btn);
+      } else if (action === "search-batch-playlist") {
+        openSearchBatchPicker();
       } else if (action === "search-best") {
         await oneClickBestSearch(btn);
       } else if (action === "search-monitor") {
@@ -7170,6 +7996,32 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
+      } else if (action === "tasks-cancel-queued") {
+        if (btn.disabled) return;
+        const confirmed = window.confirm(
+          "取消全部仍在本地排队的任务？已经提交给迅雷的任务不受影响。"
+        );
+        if (!confirmed) return;
+        btn.disabled = true;
+        try {
+          const result = await api("/api/tasks/cancel-queued", { method: "POST" });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          showToast(`已取消 ${Number(result?.cancelled) || 0} 条排队任务`);
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "tasks-retry-failed") {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          const result = await api("/api/tasks/retry-failed", { method: "POST" });
+          await loadState({ silent: true });
+          refreshLiveSurfaces();
+          showToast(`已重新排队 ${Number(result?.retried) || 0} 条失败任务`);
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       } else if (action === "xunlei-task-delete") {
         if (btn.disabled) return;
         const confirmed = window.confirm(
@@ -7183,6 +8035,43 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
           await loadXunleiRemoteTasks({ silent: true });
           refreshLiveSurfaces();
           showToast("已从迅雷删除任务");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      } else if (action === "xunlei-select-all") {
+        const ids = (state.xunleiTasks || []).map((task) => task.id).filter(Boolean);
+        const allSelected = ids.length > 0 && ids.every((id) => state.xunleiSelected.has(id));
+        state.xunleiSelected.clear();
+        if (!allSelected) ids.forEach((id) => state.xunleiSelected.add(id));
+        if (state.drawerMode === "sheet" && state.sheetTab === "xunlei") {
+          drawerContent.innerHTML = renderSheetDrawerHtml(false);
+        }
+      } else if (action === "xunlei-batch-delete") {
+        if (btn.disabled) return;
+        const visibleIds = new Set((state.xunleiTasks || []).map((task) => task.id));
+        const ids = [...state.xunleiSelected].filter((id) => visibleIds.has(id));
+        if (!ids.length) {
+          showToast("请先选择要删除的迅雷任务");
+          return;
+        }
+        const confirmed = window.confirm(
+          `确定从迅雷客户端删除选中的 ${ids.length} 个任务吗？X_Cue 不会额外删除已下载文件，文件是否保留由迅雷客户端决定。`
+        );
+        if (!confirmed) return;
+        btn.disabled = true;
+        try {
+          const result = await api("/api/xunlei/tasks/batch-delete", {
+            method: "POST",
+            body: { task_ids: ids },
+          });
+          await loadState({ silent: true });
+          await loadXunleiRemoteTasks({ silent: true });
+          refreshLiveSurfaces();
+          showToast(
+            result?.failed?.length
+              ? `已删除 ${Number(result.deleted) || 0} 个，${result.failed.length} 个失败`
+              : `已从迅雷删除 ${Number(result?.deleted) || 0} 个任务`
+          );
         } finally {
           if (btn.isConnected) btn.disabled = false;
         }
@@ -7245,6 +8134,15 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         btn.disabled = true;
         try {
           const r = await api(`/api/connections/${encodeURIComponent(btn.dataset.cid)}/test`, { method: "POST" });
+          if (r?.probe) {
+            state.prowlarrProbe = { ...r.probe, connection_id: btn.dataset.cid || "" };
+            if (dialogEl.open && !state.dialogClosing) {
+              renderSettingsDialog({
+                preserveDrafts: true,
+                openAdvanced: Boolean($(".advanced-drawer", dialogContent)?.open),
+              });
+            }
+          }
           showToast(r.message || "连接正常");
         } finally {
           if (btn.isConnected) btn.disabled = false;
@@ -7286,6 +8184,14 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     syncSearchInputDecor();
   });
 
+  searchInput.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (typeof searchForm.requestSubmit === "function") searchForm.requestSubmit();
+      else searchForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    }
+  });
+
   searchClear.addEventListener("click", () => {
     cancelActiveSearch();
     searchInput.value = "";
@@ -7325,6 +8231,42 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         slot.innerHTML = renderWatchlistRowsHtml(false);
       }
     }
+  });
+
+  drawerContent.addEventListener("change", (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.matches("[data-xunlei-select]")) {
+      const taskId = target.dataset.xunleiSelect || "";
+      if (!taskId) return;
+      if (target.checked) state.xunleiSelected.add(taskId);
+      else state.xunleiSelected.delete(taskId);
+      const body = $(".drawer-body", drawerContent);
+      const scrollTop = body ? body.scrollTop : 0;
+      drawerContent.innerHTML = renderSheetDrawerHtml(false);
+      const nextBody = $(".drawer-body", drawerContent);
+      if (nextBody) nextBody.scrollTop = scrollTop;
+      return;
+    }
+    const { filtered } = getProcessedSearchItems();
+    if (target.matches("[data-search-select]")) {
+      const rid = target.dataset.searchSelect || "";
+      if (!rid) return;
+      if (target.checked) state.selectedSearchRids.add(rid);
+      else state.selectedSearchRids.delete(rid);
+    } else if (target.matches("[data-search-select-all]")) {
+      for (const item of filtered) {
+        if (target.checked) state.selectedSearchRids.add(item.id);
+        else state.selectedSearchRids.delete(item.id);
+      }
+    } else {
+      return;
+    }
+    const body = $(".drawer-body", drawerContent);
+    const scrollTop = body ? body.scrollTop : 0;
+    drawerContent.innerHTML = renderSearchDrawerHtml(false);
+    const nextBody = $(".drawer-body", drawerContent);
+    if (nextBody) nextBody.scrollTop = scrollTop;
   });
 
   let drawerBackdropDownTarget = null;
@@ -7451,6 +8393,56 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         showToast(sanitizeUserErrorMessage(err, "保存访问密码失败"));
       } finally {
         if (submitBtn?.isConnected) submitBtn.disabled = false;
+      }
+    } else if (form.id === "prowlarr-connect-form") {
+      e.preventDefault();
+      const submitBtn = form.querySelector('[type="submit"]');
+      if (submitBtn?.disabled) return;
+      const url = ($("#prowlarr-url")?.value || "").trim();
+      const token = ($("#prowlarr-token")?.value || "").trim();
+      const name = ($("#prowlarr-name")?.value || "").trim() || "Prowlarr";
+      const existing = (state.data?.connections || []).find((item) => item.kind === "prowlarr");
+      if (!url) {
+        showToast("请填写 Prowlarr 地址");
+        $("#prowlarr-url")?.focus();
+        return;
+      }
+      if (!token && !existing) {
+        showToast("请填写 Prowlarr API Key");
+        $("#prowlarr-token")?.focus();
+        return;
+      }
+      const oldText = submitBtn?.textContent || "";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "测试连接中…";
+      }
+      try {
+        const result = await api("/api/prowlarr/connect", {
+          method: "POST",
+          body: {
+            url,
+            token,
+            name,
+            connection_id: existing?.id || null,
+          },
+        });
+        state.prowlarrProbe = {
+          ...(result?.probe || {}),
+          connection_id: result?.connection?.id || existing?.id || "",
+        };
+        await loadState({ silent: true });
+        refreshLiveSurfaces();
+        const advancedOpen = Boolean($(".advanced-drawer", dialogContent)?.open);
+        renderSettingsDialog({ openAdvanced: advancedOpen });
+        showToast(result?.message || "Prowlarr 已接入");
+      } catch (err) {
+        showToast(sanitizeUserErrorMessage(err, "Prowlarr 接入失败"));
+      } finally {
+        if (submitBtn?.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = oldText;
+        }
       }
     } else if (form.id === "add-source-form") {
       e.preventDefault();
@@ -7757,6 +8749,13 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
     playlistDialog.addEventListener("close", () => {
       state.playlistDialogMode = "";
       state.playlistPickerItem = null;
+      state.playlistPickerItems = [];
+    });
+    playlistDialogBody?.addEventListener("change", async (e) => {
+      if (e.target?.id !== "playlist-import-file") return;
+      const file = e.target.files?.[0] || null;
+      e.target.value = "";
+      await importCustomPlaylistsFile(file);
     });
   }
 
@@ -7861,6 +8860,16 @@ docker compose -f docker-compose.fnos.yml up -d --build`;
         loadXunleiRemoteTasks({ silent: true }).catch(() => {});
       }
     }, 6000);
+    setInterval(() => {
+      if (
+        dialogEl.open &&
+        !state.dialogClosing &&
+        !state.data?.demo_mode &&
+        !state.backgroundJobsLoading
+      ) {
+        loadBackgroundJobs({ silent: true }).catch(() => {});
+      }
+    }, 30000);
     window.setTimeout(() => {
       if (state.view === "home" && state.data && !state.data.demo_mode) {
         prewarmMikanBrowse();

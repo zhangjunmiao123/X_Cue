@@ -215,6 +215,16 @@ DOUBAN_GENRES = (
     ("黑色电影", "film_noir"),
 )
 
+DOUBAN_TV_GENRES = (
+    ("国产剧", "mainland_tv"),
+    ("美剧", "us_tv"),
+    ("英剧", "uk_tv"),
+    ("韩剧", "korean_tv"),
+    ("日剧", "japanese_tv"),
+    ("港剧", "hongkong_tv"),
+    ("纪录片", "documentary_tv"),
+)
+
 DOUBAN_FIXED_CATEGORIES = (
     ("douban_nowplaying", "正在热映", "nowplaying"),
     ("douban_movie_hot", "热门电影", "new_movie"),
@@ -242,6 +252,19 @@ DOUBAN_ANNUAL_COLLECTIONS = (
     ("19408", "上映50周年电影", "douban_annual_50th"),
     ("19409", "2027最值得期待华语电影", "douban_annual_next_chinese"),
     ("19410", "2027最值得期待外语电影", "douban_annual_next_foreign"),
+)
+
+DOUBAN_ANNUAL_EXTRA_COLLECTIONS = (
+    ("19412", "评分最高华语剧集", "douban_annual_chinese_tv", "tv", "剧集"),
+    ("19413", "评分最高英美新剧", "douban_annual_new_english_tv", "tv", "剧集"),
+    ("19414", "评分最高英美续订剧", "douban_annual_returning_english_tv", "tv", "剧集"),
+    ("19415", "评分最高韩国剧集", "douban_annual_korean_tv", "tv", "剧集"),
+    ("19416", "评分最高日本剧集", "douban_annual_japanese_tv", "tv", "剧集"),
+    ("19417", "最受关注综艺", "douban_annual_variety", "tv", "综艺"),
+    ("19418", "评分最高动画剧集", "douban_annual_animation_tv", "tv", "动画"),
+    ("19419", "评分最高大陆微短剧", "douban_annual_short_tv", "tv", "短剧"),
+    ("19420", "评分最高纪录剧集", "douban_annual_documentary_tv", "tv", "纪录片"),
+    ("19421", "2027最值得期待剧集", "douban_annual_next_tv", "tv", "剧集"),
 )
 
 
@@ -1358,7 +1381,7 @@ class DoubanFeatured(DailyFeaturedSource):
     source_id = "douban"
     display_name = "豆瓣"
     cache_key = "featured_douban_cache_v1"
-    CACHE_VERSION = 1
+    CACHE_VERSION = 2
     NEW_SEARCH_URL = "https://movie.douban.com/j/new_search_subjects"
     SEARCH_URL = "https://movie.douban.com/j/search_subjects"
     NOWPLAYING_URL = "https://movie.douban.com/cinema/nowplaying/"
@@ -1502,7 +1525,7 @@ class DoubanFeatured(DailyFeaturedSource):
             duration=attrs.get("data-duration"),
         )
 
-    def _item_from_annual(self, row, rank):
+    def _item_from_annual(self, row, rank, kind="movie", format_label="电影"):
         rating = row.get("rating") or {}
         subtitle_parts = [
             value.strip() for value in str(row.get("card_subtitle") or "").split("/") if value.strip()
@@ -1516,6 +1539,8 @@ class DoubanFeatured(DailyFeaturedSource):
             subject_id=row.get("id"),
             title=str(row.get("title") or "").strip(),
             rank=rank,
+            kind=kind,
+            format_label=format_label,
             rating=rating.get("value") if isinstance(rating, dict) else None,
             votes=rating.get("count") if isinstance(rating, dict) else 0,
             cover=row.get("cover_url") or row.get("cover") or "",
@@ -1554,7 +1579,11 @@ class DoubanFeatured(DailyFeaturedSource):
             client.get("https://m.douban.com/subject_collection/19394")
         except Exception:
             return categories
-        for collection_id, name, category_id in DOUBAN_ANNUAL_COLLECTIONS:
+        collection_specs = [
+            (collection_id, name, category_id, "movie", "电影")
+            for collection_id, name, category_id in DOUBAN_ANNUAL_COLLECTIONS
+        ] + list(DOUBAN_ANNUAL_EXTRA_COLLECTIONS)
+        for collection_id, name, category_id, kind, format_label in collection_specs:
             try:
                 response = client.get(
                     self.COLLECTION_ITEMS_URL.format(collection_id=collection_id),
@@ -1570,7 +1599,12 @@ class DoubanFeatured(DailyFeaturedSource):
                 payload = response.json()
                 rows = payload.get("subject_collection_items") if isinstance(payload, dict) else None
                 items = [
-                    self._item_from_annual(row, index + 1)
+                    self._item_from_annual(
+                        row,
+                        index + 1,
+                        kind="tv" if str(row.get("type") or "").lower() in ("tv", "show", "variety") else kind,
+                        format_label=format_label,
+                    )
                     for index, row in enumerate(rows or [])
                     if isinstance(row, dict) and str(row.get("title") or "").strip()
                 ]
@@ -1680,6 +1714,35 @@ class DoubanFeatured(DailyFeaturedSource):
                     )
                 )
 
+        for tag, slug in DOUBAN_TV_GENRES:
+            try:
+                rows = self._fetch_search(client, "tv", tag, 50)
+                items = [
+                    self._item_from_search(
+                        row,
+                        index + 1,
+                        kind="tv",
+                        format_label="纪录片" if tag == "纪录片" else "剧集",
+                        genre=tag,
+                    )
+                    for index, row in enumerate(rows)
+                    if isinstance(row, dict) and str(row.get("title") or "").strip()
+                ]
+            except Exception:
+                items = []
+            if items:
+                categories.append(
+                    self._make_category(
+                        _genre_category_id("douban", slug),
+                        tag,
+                        "douban",
+                        "豆瓣剧集排行榜",
+                        f"豆瓣{tag} TOP 50",
+                        "DOUBAN TV",
+                        items,
+                    )
+                )
+
         categories.extend(self._fetch_annual_categories(client))
         return categories
 
@@ -1722,6 +1785,8 @@ class FeaturedLocalizer:
         self._bg_running = False
         self._bg_rerun = False
         self._bg_items: dict[str, dict] = {}
+        self._bg_started_at = 0.0
+        self._bg_finished_at = 0.0
 
     def _local_tmdb_token(self) -> str:
         try:
@@ -1916,10 +1981,16 @@ class FeaturedLocalizer:
         with self._lock:
             entries = dict(self._entries)
             running = self._bg_running
+            started_at = self._bg_started_at
+            finished_at = self._bg_finished_at
+        with self._bg_lock:
+            queued = len(self._bg_items)
         unique = {}
         for item in items or []:
             unique.setdefault(self._key(item), item)
-        zh_titles = zh_overviews = pending = 0
+        zh_titles = zh_overviews = pending = failed = 0
+        failed_items = []
+        pending_items = []
         for key, item in unique.items():
             entry = entries.get(key)
             title = (entry or {}).get("title") or item.get("title")
@@ -1930,15 +2001,58 @@ class FeaturedLocalizer:
                 zh_overviews += 1
             if not self._entry_fresh(entry, now_ts):
                 pending += 1
+                if len(pending_items) < 8:
+                    pending_items.append(
+                        {
+                            "title": str(title or "")[:120],
+                            "source": str(item.get("source") or "")[:40],
+                        }
+                    )
+            if entry and not entry.get("ok"):
+                failed += 1
+                if len(failed_items) < 8:
+                    failed_items.append(
+                        {
+                            "title": str(title or "")[:120],
+                            "source": str(item.get("source") or "")[:40],
+                            "error": str(entry.get("error") or "补全失败")[:120],
+                        }
+                    )
         return {
             "total": len(unique),
             "zh_titles": zh_titles,
             "zh_overviews": zh_overviews,
             "pending": pending,
             "running": running,
+            "queued": queued,
+            "failed": failed,
+            "failed_items": failed_items,
+            "pending_items": pending_items,
+            "background_started_at": started_at,
+            "background_finished_at": finished_at,
             "tmdb_configured": bool(self._tmdb_token),
             "token_source": self._tmdb_token_source,
         }
+
+    def reset_entries(self, mode: str = "failed") -> int:
+        """Drop cached work items so the next localizer pass fetches them again."""
+        now_ts = self._clock().timestamp()
+        with self._lock:
+            if mode == "failed":
+                keys = [key for key, entry in self._entries.items() if not entry.get("ok")]
+            elif mode == "pending":
+                keys = [
+                    key
+                    for key, entry in self._entries.items()
+                    if not entry.get("ok") or not self._entry_fresh(entry, now_ts)
+                ]
+            else:
+                raise ValueError("不支持的本地化队列操作")
+            for key in keys:
+                self._entries.pop(key, None)
+            if keys:
+                self._save_cache()
+        return len(keys)
 
     def start_background(self, items) -> bool:
         now_ts = self._clock().timestamp()
@@ -1956,6 +2070,8 @@ class FeaturedLocalizer:
                 self._bg_rerun = True
                 return False
             self._bg_running = True
+            self._bg_started_at = self._clock().timestamp()
+            self._bg_finished_at = 0.0
         threading.Thread(
             target=self._background_run,
             name="cinebridge-featured-zh",
@@ -1980,6 +2096,7 @@ class FeaturedLocalizer:
         finally:
             with self._bg_lock:
                 self._bg_running = False
+                self._bg_finished_at = self._clock().timestamp()
 
     def enrich_many(self, items, client=None) -> int:
         unique: dict[str, dict] = {}
@@ -2881,6 +2998,18 @@ class FeaturedHub:
         if self.auto_enrich:
             with contextlib.suppress(Exception):
                 self.get_payload(include_douban=False)
+
+    def localization_action(self, mode: str = "failed") -> dict:
+        """Clear failed/stale localization entries and immediately re-queue them."""
+        target = "pending" if mode == "pending" else "failed"
+        cleared = self.localizer.reset_entries(target)
+        payload = self.get_payload()
+        return {
+            "ok": True,
+            "mode": target,
+            "cleared": cleared,
+            "localization": payload.get("localization") or {},
+        }
 
     def get_payload(self, force: bool = False, group: str | None = None, include_douban: bool | None = None):
         anilist = self.anilist.get_payload(force=force)

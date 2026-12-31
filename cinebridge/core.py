@@ -476,6 +476,7 @@ class Store:
                   best_name TEXT NOT NULL DEFAULT '', best_resolution INTEGER NOT NULL DEFAULT 0,
                   last_search REAL NOT NULL DEFAULT 0, task_id TEXT NOT NULL DEFAULT '',
                   last_error TEXT NOT NULL DEFAULT '',
+                  sort_order INTEGER NOT NULL DEFAULT 0,
                   created REAL NOT NULL, UNIQUE(list_id, title, year));
                 CREATE INDEX IF NOT EXISTS idx_resources_source_created ON resources(source_id, created DESC);
                 CREATE INDEX IF NOT EXISTS idx_resources_created ON resources(created);
@@ -508,6 +509,7 @@ class Store:
                     ("last_search", "REAL NOT NULL DEFAULT 0"),
                     ("task_id", "TEXT NOT NULL DEFAULT ''"),
                     ("last_error", "TEXT NOT NULL DEFAULT ''"),
+                    ("sort_order", "INTEGER NOT NULL DEFAULT 0"),
                 ):
                     if column not in custom_item_columns:
                         db.execute(f"ALTER TABLE custom_list_items ADD COLUMN {column} {ddl}")
@@ -684,7 +686,14 @@ class Store:
                             if field not in config:
                                 config[field] = old["config"].get(field, "")
                     else:
-                        for field in ("token",) if kind == "gateway" else ("token", "username", "password"):
+                        # Prowlarr only accepts url + token; preserving empty
+                        # username/password keys would make its own validation fail.
+                        preserve_fields = (
+                            ("token",)
+                            if kind in ("gateway", "prowlarr")
+                            else ("token", "username", "password")
+                        )
+                        for field in preserve_fields:
                             if not config.get(field):
                                 config[field] = old["config"].get(field, "")
             if kind == "xunlei":
@@ -799,8 +808,8 @@ class Store:
     def _custom_list_items(self, db, list_id):
         rows = db.execute(
             "SELECT id, title, year, poster, query, monitor, auto_download, status, best_magnet, "
-            "best_name, best_resolution, last_search, task_id, last_error, created FROM custom_list_items "
-            "WHERE list_id=? ORDER BY created ASC, rowid ASC",
+            "best_name, best_resolution, last_search, task_id, last_error, sort_order, created "
+            "FROM custom_list_items WHERE list_id=? ORDER BY sort_order ASC, created ASC, rowid ASC",
             (list_id,),
         ).fetchall()
         return [
@@ -819,6 +828,7 @@ class Store:
                 "last_search": row["last_search"],
                 "task_id": row["task_id"],
                 "last_error": row["last_error"],
+                "sort_order": row["sort_order"],
                 "created": row["created"],
             }
             for row in rows
@@ -923,9 +933,13 @@ class Store:
             if duplicate:
                 raise ValueError("这部影片已在片单中")
             item_id = uuid.uuid4().hex
+            next_order = db.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM custom_list_items WHERE list_id=?",
+                (list_id,),
+            ).fetchone()[0]
             db.execute(
                 "INSERT INTO custom_list_items(id, list_id, title, year, poster, query, monitor, "
-                "auto_download, status, created) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "auto_download, status, sort_order, created) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     item_id,
                     list_id,
@@ -936,6 +950,7 @@ class Store:
                     1 if monitor else 0,
                     1 if auto_download else 0,
                     "waiting" if monitor else "",
+                    next_order,
                     now,
                 ),
             )
@@ -955,8 +970,34 @@ class Store:
                 "last_search": 0,
                 "task_id": "",
                 "last_error": "",
+                "sort_order": next_order,
                 "created": now,
             }
+
+    def reorder_custom_playlist_items(self, list_id, item_ids):
+        clean_ids = [str(item_id or "") for item_id in item_ids or []]
+        if any(not item_id for item_id in clean_ids) or len(set(clean_ids)) != len(clean_ids):
+            raise ValueError("片单排序包含无效条目")
+        with self.write_db() as db:
+            if not db.execute("SELECT 1 FROM custom_lists WHERE id=?", (list_id,)).fetchone():
+                raise ValueError("片单不存在")
+            current = [
+                str(row["id"])
+                for row in db.execute(
+                    "SELECT id FROM custom_list_items WHERE list_id=? ORDER BY sort_order ASC, created ASC, rowid ASC",
+                    (list_id,),
+                ).fetchall()
+            ]
+            if set(clean_ids) != set(current):
+                raise ValueError("片单条目已变化，请刷新后再调整顺序")
+            now = time.time()
+            for index, item_id in enumerate(clean_ids):
+                db.execute(
+                    "UPDATE custom_list_items SET sort_order=? WHERE id=? AND list_id=?",
+                    (index, item_id, list_id),
+                )
+            db.execute("UPDATE custom_lists SET updated=? WHERE id=?", (now, list_id))
+        return self.custom_playlist(list_id)
 
     def remove_custom_playlist_item(self, list_id, item_id):
         with self.write_db() as db:
